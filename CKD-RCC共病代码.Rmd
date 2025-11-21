@@ -1,0 +1,2417 @@
+---
+title: "CKD-RCC共病代码"
+author: "pengxiaocheng"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: ture
+  pdf_document:
+    toc: ture
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+```{r setup, include=FALSE}
+## Global options
+knitr::opts_chunk$set(cache = TRUE)
+```
+
+# 1 数据来源
+
+## 1.1 GWAS
+
+CKD:[CKDGen] <https://ckdgen.imbi.uni-freiburg.de/datasets/Wuttke_2019>
+RCC:[FinnGen] <https://www.finngen.fi/en/access_results> \## 1.2 GEO
+CKD:[GSE104954] [GSE104948] [GSE32591] [GSE66494] RCC:[GSE53000]
+[GSE53757] \## 1.3 TCGA TCGA-KIRC
+
+# 2 遗传关联分析
+
+## 1.1 MR
+
+```{r}
+library(TwoSampleMR)
+library(MRPRESSO)
+library(readr)
+# 读取数据
+## RCC芬兰数据库
+RCC_gwas <- read_tsv("~/Dr.Du/MR/CKD-RCC_GWAS/finngen_R10_C3_KIDNEY_CLEAR_CELL_CARCINOMA_EXALLC/finngen_R10_C3_KIDNEY_CLEAR_CELL_CARCINOMA_EXALLC")
+# 暴露输入
+RCC_gwas$exposure <- "RCC"
+colnames(RCC_gwas)
+exposure <- format_data(RCC_gwas[which(RCC_gwas$pval < 5e-8),],
+                       type = "exposure",
+                       snps = NULL,
+                       header = TRUE,
+                       phenotype_col = "exposure",
+                       snp_col = "rsids",
+                       beta_col = "beta",
+                       se_col = "sebeta",
+                       eaf_col = "mlogp", 
+                       effect_allele_col = "alt",
+                       other_allele_col = "ref",
+                       pval_col = "pval",
+                       chr_col = "#chrom",
+                       pos_col = "pos",
+                       log_pval = FALSE)
+# 去除连锁不平衡
+options(ieugwasr_api = 'gwas-api.mrcieu.ac.uk/')
+exp_dat <- clump_data(exposure, clump_r2 = 0.01, pop = "EUR")
+
+## CKD数据(专库)
+CKD_gwas <- read_table("~/Dr.Du/MR/CKD-RCC_GWAS/CKD_overall_EA_JW_20180223_nstud23.dbgap.txt")
+# 结局输入
+CKD_gwas$outcome <- "CKD"
+head(CKD_gwas)
+
+outcome <- format_data(CKD_gwas[which(CKD_gwas$RSID %in% exposure$SNP & CKD_gwas$`P-value` > 5e-8),],
+                        type = "outcome",
+                        snps = NULL,
+                        header = TRUE,
+                        phenotype_col = "outcome",
+                        snp_col = "RSID",
+                        beta_col = "Effect",
+                        se_col = "StdErr",
+                        eaf_col = "Freq1", 
+                        effect_allele_col = "Allele2",
+                        other_allele_col = "Allele1",
+                        pval_col = "`P-value`",
+                        chr_col = "Chr",
+                        pos_col = "Pos_b37",
+                        log_pval = FALSE)
+
+
+
+```
+
+*报错，使用本地文件进行连锁不平衡* - 下载本地clump文件
+<http://fileserve.mrcieu.ac.uk/ld/1kg.v3.tgz> - 下载plik文件
+<https://github.com/MRCIEU/genetics.binaRies/tree/master/binaries>
+
+```{bash}
+wget http://fileserve.mrcieu.ac.uk/ld/1kg.v3.tgz
+wget https://raw.githubusercontent.com/MRCIEU/genetics.binaRies/refs/heads/master/binaries/Linux/plink
+```
+
+```{r}
+# 使用 ld_clump() 函数进行 clumping，也就是去除连锁不平衡（本地本地本地）
+exposure_data_clumped <- ld_clump(
+  # 指定包含`rsid`、`pval`和`id`的数据框
+  dat = tibble(rsid = exposure$SNP,  # 从 exposure_data 中提取 SNP 标识符
+               pval = exposure$pval.exposure,  # 从 exposure_data 中提取关联 p 值
+               id = exposure$exposure),  # 从 exposure_data 中提取 SNP 的 id
+  clump_kb = 10000,      # 设置 clumping 窗口大小
+  clump_r2 = 0.001,      # 指定用于 LD 的 r^2 阈值
+  clump_p = 1,           # 设置 p 值阈值为 1，这样所有的 SNP 都会被纳入 clump，因为咱们前面已经进行过 p 值过滤了嘛
+  bfile = "~/Dr.Du/ckd-rcc/代码归档/0.data/EUR",       # 指定 LD 的参考数据集，注意修改你的路径
+  plink_bin = "~/Dr.Du/ckd-rcc/代码归档/0.data/plink"  # 使用指定目录下的 plink 二进制文件，注意修改你的路径
+)
+```
+
+```{r}
+# Harmonize effects效应一致位点
+H_data <- harmonise_data(exposure_dat = exposure,
+                         outcome_dat = outcome,
+                         action = 2)
+# MR分析
+mr_method_list()
+subset(mr_method_list(), use_by_default)$obj # 方法选择
+res <- mr(H_data,
+          parameters = default_parameters(),
+          method_list = subset(mr_method_list(), use_by_default)$obj)
+head(res)
+# 保存数据
+write.csv(res, file = "./8.MR/RCC_CKD.csv")
+
+# 敏感性分析
+#异质性检验
+het <- mr_heterogeneity(H_data)
+het
+
+#多效性检验
+pleio <- mr_pleiotropy_test(H_data)
+pleio
+
+## 可视化
+generate_odds_ratios(res) #得到OR值
+# 散点图
+p1 <- mr_scatter_plot(res, H_data)
+p1
+
+# 森林图
+res_single <- mr_singlesnp(H_data) 
+p2 <- mr_forest_plot(res_single) 
+p2
+
+# 漏斗图
+p3 <- mr_funnel_plot(res_single) 
+p3
+
+#逐个剔除检验
+single <- mr_leaveoneout(H_data)
+mr_leaveoneout_plot(single)
+
+# 去除离群值
+# 构建SummaryStats数据
+colnames(outcome)
+outcome_data <- outcome[, c("SNP", "beta.outcome", "se.outcome", "pval.outcome")]
+colnames(exp_dat)
+exp_data <- exp_dat[, c("SNP", "beta.exposure", "se.exposure", "pval.exposure")]
+SummaryStats <- merge(exp_data, outcome_data, by.x = "SNP", by.y = "SNP")
+View(SummaryStats)
+colnames(SummaryStats)
+library(MRPRESSO)
+mr_presso(BetaOutcome = "beta.outcome", BetaExposure = "beta.exposure", 
+          SdOutcome = "se.outcome", 
+          SdExposure = "se.exposure", OUTLIERtest = TRUE, DISTORTIONtest = TRUE, 
+          data = SummaryStats, 
+          NbDistribution = 2000,  SignifThreshold = 0.05)
+```
+
+## 1.2 LDSC
+
+```{r}
+# 加载包
+.libPaths()
+library(readr, lib.loc = "/usr/local/lib/R/site-library")
+library(TwoSampleMR)
+library(readr)
+
+# 列出所有对象
+ls()
+ls.str()
+
+# 1 GWAS转换为summary格式 -CKD
+CKD <- read_table("./CKD_overall_EA_JW_20180223_nstud23.dbgap.txt")
+colnames(CKD)
+head(CKD)
+CKD$OR <- exp(CKD$Effect)
+CKD_summary <- CKD[,c('RSID', 'Chr', 'Pos_b37', 'Allele1', 'Allele2', 'OR', 'P.value')]
+colnames(CKD_summary) <- c('snpid', 'hg18chr', 'bp', 'a1', 'a2', 'or', 'pval')
+head(CKD_summary)
+nrow(CKD_summary)
+write.table(CKD_summary, file = 'CKD.txt', quote = F, sep = ' ')
+
+# 2 GWAS转换为summary格式 -RCC
+RCC <- read_table("./finngen_R10_C3_KIDNEY_CLEAR_CELL_CARCINOMA_EXALLC")
+colnames(RCC)
+head(RCC)
+RCC$OR <- exp(RCC$beta)
+RCC_summary <- RCC[,c('rsids', '#chrom', 'pos', 'ref', 'alt', 'OR', 'pval')]
+colnames(RCC_summary) <- c('snpid', 'hg18chr', 'bp', 'a1', 'a2', 'or', 'pval')
+head(RCC_summary)
+nrow(RCC_summary)
+write.table(RCC_summary, file = 'RCC.txt', quote = F, sep = ' ')
+```
+
+```{bash}
+# 安装 LDSC
+git clone https://github.com/bulik/ldsc.git
+cd ldsc
+conda env create --file environment.yml
+conda activate ldsc
+
+# 检验是否安装成功
+./ldsc/ldsc.py -h #（进行遗传相关性分析的主要程序）
+./ldsc/munge_sumstats.py -h #（转换GWAS summary数据的格式）
+
+# 加载LD score
+wget https://github.com/perslab/CELLECT/blob/master/data/ldsc/w_hm3.snplist
+wget -r -np -nH --cut-dirs=3 -R index.html https://ibg.colorado.edu/cdrom2021/Day06-nivard/GenomicSEM_practical/eur_w_ld_chr/
+
+# 加载数据
+head CKD_overall_EA_JW_20180223_nstud23.dbgap.txt
+head ./finngen_R10_C3_KIDNEY_CLEAR_CELL_CARCINOMA_EXALLC
+
+# GWAS数据转化为ldsc格式
+./ldsc/munge_sumstats.py --sumstats CKD.txt --N 9162323 --out CKD --merge-alleles eur_w_ld_chr/w_hm3.snplist --chunksize 500000
+./ldsc/munge_sumstats.py --sumstats RCC.txt --N 21303856 --out RCC --merge-alleles eur_w_ld_chr/w_hm3.snplist --chunksize 500000
+
+# 进行分析
+./ldsc/ldsc.py --rg CKD.sumstats.gz,RCC.sumstats.gz --ref-ld-chr eur_w_ld_chr/ --w-ld-chr eur_w_ld_chr/ --out ckd-rcc
+
+# 查看结果
+less ckd-rcc.log
+more ckd-rcc.log
+```
+
+## 1.3 HESS
+
+```{r}
+# 加载文件
+# 1 LDSC输入文件转换为HESS输入格式 -CKD
+CKD <- read_table("~/Dr.Du/MR/LDSC/CKD_overall_EA_JW_20180223_nstud23.dbgap.txt")
+CKD_sum <- read_table("~/Dr.Du/MR/HESS/CKD.sumstats")
+# 对照补充sumstats文件
+colnames(CKD)
+CKD <- CKD[, c('Chr', 'Pos_b37', 'RSID')]
+colnames(CKD_sum)
+ckd_sumstats <- merge(CKD_sum, CKD, by.x = "SNP", by.y = "RSID")
+# 更改列名
+ckd_sumstats <- ckd_sumstats[, c("SNP", "Chr", "Pos_b37", "A1", "A2", "Z", "N")]
+colnames(ckd_sumstats) <- c("SNP", "CHR", "BP", "A1", "A2", "Z", "N")
+# 保存文件
+write.table(ckd_sumstats, file = "~/Dr.Du/MR/HESS/ckd_sumstats.txt", quote = F, row.names = F)
+
+# 1 LDSC输入文件转换为HESS输入格式 -RCC
+RCC <- read_table("~/Dr.Du/MR/LDSC/finngen_R10_C3_KIDNEY_CLEAR_CELL_CARCINOMA_EXALLC")
+RCC_sum <- read_table("./RCC.sumstats")
+# 补充文件
+colnames(RCC)
+RCC <- RCC[, c("#chrom", "pos", "rsids")]
+colnames(RCC_sum)
+rcc_sumstats <- merge(RCC_sum, RCC, by.x = "SNP", by.y = "rsids")
+# 改列名
+colnames(rcc_sumstats)
+rcc_sumstats <- rcc_sumstats[, c("SNP", "#chrom", "pos", "A1", "A2", "Z", "N")]
+colnames(rcc_sumstats) <- c("SNP", "CHR", "BP", "A1", "A2", "Z", "N")
+# 保存文件
+write.table(rcc_sumstats, file = "~/Dr.Du/MR/HESS/rcc_sumstats.txt", quote = F, row.names = F)
+```
+
+```{bash}
+# 安装 HESS
+git clone https://github.com/huwenboshi/hess.git
+
+# 解压文件
+gunzip -c /home/pengxiaocheng/Dr.Du/MR/LDSC/CKD.sumstats.gz > /home/pengxiaocheng/Dr.Du/MR/HESS/CKD.sumstats
+# 查看解压文件
+less sumstats
+q #退出
+
+gunzip -c /home/pengxiaocheng/Dr.Du/MR/LDSC/RCC.sumstats.gz > /home/pengxiaocheng/Dr.Du/MR/HESS/RCC.sumstats
+
+# 构建HESS输入文件(R)
+
+# 加载基因组参考文件
+git clone https://bitbucket.org/nygcresearch/ldetect-data.git
+
+# 解压参考文件
+tar -xzf /home/pengxiaocheng/Dr.Du/MR/HESS/1kg_eur_1pct.tar.gz -C /home/pengxiaocheng/Dr.Du/MR/HESS/
+
+# HESS 计算特征值
+for chrom in $(seq 22)
+do
+    python /home/pengxiaocheng/Dr.Du/MR/HESS/hess/hess.py \
+        --local-hsqg /home/pengxiaocheng/Dr.Du/MR/HESS/ckd_sumstats.txt /home/pengxiaocheng/Dr.Du/MR/HESS/rcc_sumstats.txt \
+        --chrom $chrom \
+        --bfile 1kg_eur_1pct/1kg_eur_1pct_chr$chrom \
+        --partition /home/pengxiaocheng/Dr.Du/MR/HESS/ldetect-data/EUR/fourier_ls-all.bed \
+        --out ./out/step1
+done
+```
+
+# 3 表达数据分析
+
+## 3.1 DEGs
+
+### 3.1.1 CKD GSE104954 加载数据
+
+```{r}
+# 加载CKD GSE104954【1】
+library(GEOquery)
+eSet = getGEO("GSE104954", destdir = './0.data/', getGPL = T)
+
+# 提取表达矩阵
+expr_matrix <- exprs(eSet[[1]])
+
+# 下载GPL数据
+gpl_id <- annotation(eSet[[1]])
+gpl <- getGEO(gpl_id, destdir = './0.data/')
+
+# 提取探针ID和基因符号的映射
+probe_to_gene <- Table(gpl)[, c("ID", "Symbol")]
+
+# 将表达矩阵中的探针ID转换为基因符号
+expr_matrix_genes <- merge(probe_to_gene, as.data.frame(expr_matrix), by.x = "ID", by.y = "row.names")
+expr_matrix_genes <- expr_matrix_genes[, -1]  # 去掉探针ID列
+rownames(expr_matrix_genes) <- expr_matrix_genes$Symbol
+expr_matrix_genes <- expr_matrix_genes[, -1]  # 去掉基因符号列
+
+# 提取临床信息
+pd <- pData(eSet[[1]])
+
+# 保存
+save(expr_matrix_genes, pd, file = "./0.data/GSE104954_1.RData")
+```
+
+```{r}
+# 加载CKD GSE104954【2】
+library(GEOquery)
+eSet = getGEO("GSE104954", destdir = './0.data/', getGPL = T)
+
+# 提取表达矩阵
+expr_matrix <- exprs(eSet[[2]])
+
+# 下载GPL数据
+GPL22945 <- getGEO('GPL22945', destdir = './0.data/')
+GPL24120 <- getGEO('GPL24120', destdir = './0.data/')
+
+# 提取探针ID和基因符号的映射
+probe_to_gene_1 <- Table(GPL22945)[, c("ID", "Symbol", "ENTREZ_GENE_ID")]
+probe_to_gene_2 <- Table(GPL24120)[, c("ID", "ENTREZ_GENE_ID")]
+probe_to_gene <- merge(probe_to_gene_1, probe_to_gene_2, by = "ENTREZ_GENE_ID", all = TRUE)
+probe_to_gene <- probe_to_gene[, -c(1,2)]  # 去掉前两列
+colnames(probe_to_gene) <- c("Symbol", "ID")
+# 去除值为NA的行
+probe_to_gene <- na.omit(probe_to_gene)
+
+# 将表达矩阵中的探针ID转换为基因符号
+expr_matrix_genes <- merge(probe_to_gene, as.data.frame(expr_matrix), by.x = "ID", by.y = "row.names")
+expr_matrix_genes <- expr_matrix_genes[, -1]  # 去掉探针ID列
+rownames(expr_matrix_genes) <- expr_matrix_genes$Symbol
+expr_matrix_genes_2 <- expr_matrix_genes[, -1]  # 去掉基因符号列
+
+# 提取临床信息
+pd_2 <- pData(eSet[[2]])
+
+# 保存
+save(expr_matrix_genes_2, pd_2, file = "./0.data/GSE104954_2.RData")
+```
+
+```{r}
+# 合并两个基因集
+# 提取临床信息
+clinical_1 <- pd[, c(2, 32)]
+normal_1 <- subset(clinical_1, is.na(clinical_1$`diagnosis:ch1`))
+normal_1$`diagnosis:ch1` <- "normal"
+ckd_1 <- subset(clinical_1, !is.na(clinical_1$`diagnosis:ch1`))
+ckd_1$`diagnosis:ch1` <- "CKD"
+
+# 按照是否患CKD划分表达矩阵
+normal_matrix_1 <- expr_matrix_genes[, rownames(normal_1)]
+ckd_matrix_1 <- expr_matrix_genes[, rownames(ckd_1)]
+
+# 数据集2
+clinical_2 <- pd_2[, c(2, 32)]
+normal_2 <- subset(clinical_2, is.na(clinical_2$`diagnosis:ch1`))
+normal_2$`diagnosis:ch1` <- "normal"
+ckd_2 <- subset(clinical_2, !is.na(clinical_2$`diagnosis:ch1`))
+ckd_2$`diagnosis:ch1` <- "CKD"
+
+normal_matrix_2 <- expr_matrix_genes_2[, rownames(normal_2)]
+ckd_matrix_2 <- expr_matrix_genes_2[, rownames(ckd_2)]
+
+# 合并
+normal_matrix <- cbind(normal_matrix_1, normal_matrix_2)
+ckd_matrix <- cbind(ckd_matrix_1, ckd_matrix_2)
+```
+
+### 3.1.2 CKD DEGs
+
+```{r}
+library(limma)
+group <- rbind(normal_1, normal_2, ckd_1, ckd_2)
+colnames(group) <- c("GSM", "type")
+group <- as.data.frame(group)
+
+# 首先使用lmFit函数进行非线性最小二乘法分析
+design <- model.matrix(~0+factor(group$type))
+colnames(design) <- levels(factor(group$type))
+rownames(design) <- rownames(group)
+expr <- cbind(normal_matrix, ckd_matrix)
+fit <- lmFit(expr, design) #非线性最小二乘法
+
+# 构建比较矩阵 前者相对与后者的差异基因
+contrast.matrix <- makeContrasts(CKD-normal, levels = design)
+fit2 <- contrasts.fit(fit, contrast.matrix)
+
+# 然后用经验贝叶斯调整t-test中方差部分，得到差异表达结果
+fit2 <- eBayes(fit2)#用经验贝叶斯调整t-test中方差的部分
+DEG <- topTable(fit2, coef = 1,n = Inf,sort.by="logFC")
+DEG <- na.omit(DEG)
+
+# 差异基因标注
+DEG$regulate <- ifelse(DEG$P.Value > 0.05, "unchanged",
+                       ifelse(DEG$logFC > 1, "up-regulated",
+                              ifelse(DEG$logFC < -1, "down-regulated", "unchanged")))
+
+```
+
+绘制火山图
+
+```{r}
+limma_DEG <- data.frame(gene_symbol=rownames(DEG),DEG)
+library(ggVolcano)
+volcano_plot <- ggvolcano(data = limma_DEG,x = "logFC",y = "P.Value",output = FALSE,label = "gene_symbol",
+          fills = c("#00AFBB", "#999999", "#FC4E07"),
+          colors = c("#00AFBB", "#999999", "#FC4E07"),
+          x_lab = "log2FC",
+          y_lab = "-Log10P.Value", 
+          legend_title = "CKD vs normal", 
+          legend_position = "UR", #标签位置为up left
+          log2FC_cut = 1)
+
+# 保存火山图为PNG图片
+ggsave(filename = "./2.DEGs/CKD_volcano_plot.png", plot = volcano_plot, width = 8, height = 6)
+```
+
+提取差异基因
+
+```{r}
+up_gene <- rownames(subset(DEG, DEG$regulate == "up-regulated"))
+length(up_gene)
+down_gene <- rownames(subset(DEG, DEG$regulate == "down-regulated"))
+length(down_gene)
+save(up_gene, down_gene, DEG, file = "./2.DEGs/CKD_limma.Rdata")
+```
+
+绘制热图
+
+```{r}
+# 绘制差异基因的热图
+library(pheatmap)
+expr <- cbind(normal_matrix_1, ckd_matrix_1, normal_matrix_2, ckd_matrix_2)
+# 提取差异基因表达矩阵
+DEG_genes <- rownames(DEG[DEG$regulate != "unchanged", ])
+DEG_expr_matrix <- expr[DEG_genes, ]
+
+# 提取type信息并按照type顺序排列
+annotation_col <- data.frame(group$type)
+rownames(annotation_col) <- rownames(group)
+
+# 按照type顺序排列表达矩阵
+DEG_expr_matrix <- DEG_expr_matrix[, rownames(annotation_col)]
+
+# 保存热图为PNG图片
+png(filename = "./2.DEGs/CKD_heatmap.png", width = 1600, height = 1200, res = 300)
+pheatmap(DEG_expr_matrix, 
+         scale = "row", 
+         clustering_distance_rows = "correlation", 
+         clustering_distance_cols = "correlation", 
+         show_rownames = T, 
+         show_colnames = FALSE, 
+         annotation_col = annotation_col, 
+         fontsize_row = 5,  # 调整行字体大小
+         fontsize_col = 6)  # 调整列字体大小
+dev.off()
+```
+
+### 3.1.3 RCC GSE53000
+
+```{r}
+# 加载RCC GSE53000
+library(GEOquery)
+eSet = getGEO("GSE53000", destdir = './0.data/', getGPL = F)
+
+# 提取表达矩阵
+expr_matrix <- exprs(eSet[[1]])
+
+# 下载GPL数据
+library(hugene10sttranscriptcluster.db)
+#大致查看R包中的信息，寻找我们需要的SYMBOL
+GPL6244 <- toTable(hugene10sttranscriptclusterSYMBOL)
+
+library(AnnoProbe)
+# 进行探针ID转换
+expr <- filterEM(expr_matrix, GPL6244)
+
+# 提取临床信息
+pd <- pData(eSet[[1]])
+
+# 保存
+save(expr, pd, file = "./0.data/GSE53000.RData")
+```
+
+```{r}
+# 合并两个基因集
+# 提取临床信息
+clinical <- pd[, c(2, 37)]
+normal <- subset(clinical, clinical$`tissue:ch1` == "normal adult kidney")
+normal$`tissue:ch1` <- "normal"
+ckd <- subset(clinical, clinical$`tissue:ch1` != "normal adult kidney")
+ckd$`tissue:ch1` <- "RCC"
+
+# 按照是否患CKD划分表达矩阵
+normal_matrix <- expr[, rownames(normal)]
+ckd_matrix <- expr[, rownames(ckd)]
+
+```
+
+### 3.1.4 RCC DEGs
+
+```{r}
+library(limma)
+group <- rbind(normal, ckd)
+colnames(group) <- c("GSM", "type")
+group <- as.data.frame(group)
+
+# 首先使用lmFit函数进行非线性最小二乘法分析
+design <- model.matrix(~0+factor(group$type))
+colnames(design) <- levels(factor(group$type))
+rownames(design) <- rownames(group)
+fit <- lmFit(expr, design) #非线性最小二乘法
+
+# 构建比较矩阵 前者相对与后者的差异基因
+contrast.matrix <- makeContrasts(RCC-normal, levels = design)
+fit2 <- contrasts.fit(fit, contrast.matrix)
+
+# 然后用经验贝叶斯调整t-test中方差部分，得到差异表达结果
+fit2 <- eBayes(fit2)#用经验贝叶斯调整t-test中方差的部分
+DEG <- topTable(fit2, coef = 1,n = Inf,sort.by="logFC")
+DEG <- na.omit(DEG)
+
+# 差异基因标注
+DEG$regulate <- ifelse(DEG$P.Value > 0.05, "unchanged",
+                       ifelse(DEG$logFC > 1, "up-regulated",
+                              ifelse(DEG$logFC < -1, "down-regulated", "unchanged")))
+
+
+```
+
+绘制火山图
+
+```{r}
+limma_DEG <- data.frame(gene_symbol=rownames(DEG),DEG)
+library(ggVolcano)
+volcano_plot <- ggvolcano(data = limma_DEG,x = "logFC",y = "P.Value",output = FALSE,label = "gene_symbol",
+          fills = c("#00AFBB", "#999999", "#FC4E07"),
+          colors = c("#00AFBB", "#999999", "#FC4E07"),
+          x_lab = "log2FC",
+          y_lab = "-Log10P.Value", 
+          legend_title = "RCC vs normal", 
+          legend_position = "UL", #标签位置为up left
+          log2FC_cut = 1)
+
+# 保存火山图为PNG图片
+ggsave(filename = "./2.DEGs/RCC_volcano_plot.png", plot = volcano_plot, width = 8, height = 6)
+
+```
+
+提取差异基因
+
+```{r}
+up_gene <- rownames(subset(DEG, DEG$regulate == "up-regulated"))
+length(up_gene)
+down_gene <- rownames(subset(DEG, DEG$regulate == "down-regulated"))
+length(down_gene)
+save(up_gene, down_gene, DEG, file = "./2.DEGs/RCC_limma.Rdata")
+```
+
+热图
+
+```{r}
+# 绘制差异基因的热图
+library(pheatmap)
+# 提取差异基因表达矩阵
+DEG_genes <- rownames(DEG[c(1:100), ])
+DEG_expr_matrix <- expr[DEG_genes, ]
+
+# 提取type信息并按照type顺序排列
+annotation_col <- data.frame(group$type)
+rownames(annotation_col) <- rownames(group)
+
+# 按照type顺序排列表达矩阵
+DEG_expr_matrix <- DEG_expr_matrix[, rownames(annotation_col)]
+
+# 保存热图为PNG图片
+png(filename = "./2.DEGs/RCC_heatmap.png", width = 1600, height = 1200, res = 300)
+pheatmap(DEG_expr_matrix, 
+         scale = "row", 
+         clustering_distance_rows = "correlation", 
+         clustering_distance_cols = "correlation", 
+         show_rownames = T, 
+         show_colnames = FALSE, 
+         annotation_col = annotation_col, 
+         fontsize_row = 2,  # 调整行字体大小
+         fontsize_col = 6)  # 调整列字体大小
+dev.off()
+```
+
+### 3.1.5 DEGs venn
+
+```{r}
+# 绘制CKD和RCC up_gene的VENN图
+library(VennDiagram)
+
+# 加载CKD和RCC的差异基因数据
+load("./2.DEGs/CKD_limma.Rdata")
+ckd_up_gene <- up_gene
+
+load("./2.DEGs/RCC_limma.Rdata")
+rcc_up_gene <- up_gene
+
+# 创建一个列表，包含CKD和RCC的up_gene
+venn_list <- list(CKD = ckd_up_gene, RCC = rcc_up_gene)
+
+# 绘制VENN图并保存为PNG图片
+venn.plot <- venn.diagram(
+  x = venn_list,
+  scaled = F, # 根据比例显示大小
+  alpha= 0.8, #透明度
+  lwd=1,lty=1,col=c('#FFFFCC','#CCFFFF'), #圆圈线条粗细、形状、颜色；1 实线, 2 虚线, blank无线条
+    label.col ='black' , # 数字颜色abel.col=c('#FFFFCC','#CCFFFF',......)根据不同颜色显示数值颜色
+    cex = 2, # 数字大小
+    fontface = "bold",  # 字体粗细；加粗bold
+    fill=c('#FFFFCC','#CCFFFF'), # 填充色 配色https://www.58pic.com/
+    category.names = c("CKD_up", "RCC_up") , #标签名
+    cat.dist = 0.02, # 标签距离圆圈的远近
+    cat.pos = -180, # 标签相对于圆圈的角度cat.pos = c(-10, 10, 135)
+    cat.cex = 2, #标签字体大小
+    cat.fontface = "bold",  # 标签字体加粗
+    cat.col='black' ,   #cat.col=c('#FFFFCC','#CCFFFF',.....)根据相应颜色改变标签颜色
+    cat.default.pos = "outer",  # 标签位置, outer内;text 外
+    output=TRUE,
+    filename='./2.DEGs/CKD_RCC_up_gene_venn.png',# 文件保存
+    imagetype="png",  # 类型（tiff png svg）
+    resolution = 400,  # 分辨率
+    compression = "lzw"# 压缩算法
+)
+
+# 返回共有元素
+print(intersect(ckd_up_gene, rcc_up_gene))
+# [1] "LYZ"    "C3"     "NNMT"   "TIMP1"  "UBD"    "COL6A3" "LY96" 
+
+# 加载CKD和RCC的差异基因数据
+load("./2.DEGs/CKD_limma.Rdata")
+ckd_down_gene <- down_gene
+
+load("./2.DEGs/RCC_limma.Rdata")
+rcc_down_gene <- down_gene
+
+# 创建一个列表，包含CKD和RCC的up_gene
+venn_list <- list(CKD = ckd_down_gene, RCC = rcc_down_gene)
+
+# 绘制VENN图并保存为PNG图片
+venn.plot <- venn.diagram(
+  x = venn_list,
+  scaled = F, # 根据比例显示大小
+  alpha= 0.8, #透明度
+  lwd=1,lty=1,col=c('#FFFFCC','#CCFFFF'), #圆圈线条粗细、形状、颜色；1 实线, 2 虚线, blank无线条
+    label.col ='black' , # 数字颜色abel.col=c('#FFFFCC','#CCFFFF',......)根据不同颜色显示数值颜色
+    cex = 2, # 数字大小
+    fontface = "bold",  # 字体粗细；加粗bold
+    fill=c('#FFFFCC','#CCFFFF'), # 填充色 配色https://www.58pic.com/
+    category.names = c("CKD_down", "RCC_down") , #标签名
+    cat.dist = 0.02, # 标签距离圆圈的远近
+    cat.pos = -180, # 标签相对于圆圈的角度cat.pos = c(-10, 10, 135)
+    cat.cex = 2, #标签字体大小
+    cat.fontface = "bold",  # 标签字体加粗
+    cat.col='black' ,   #cat.col=c('#FFFFCC','#CCFFFF',.....)根据相应颜色改变标签颜色
+    cat.default.pos = "outer",  # 标签位置, outer内;text 外
+    output=TRUE,
+    filename='./2.DEGs/CKD_RCC_down_gene_venn.png',# 文件保存
+    imagetype="png",  # 类型（tiff png svg）
+    resolution = 400,  # 分辨率
+    compression = "lzw"# 压缩算法
+)
+
+# 返回共有元素
+print(intersect(ckd_down_gene, rcc_down_gene))
+# [1] "ALB"     "CYP27B1" "NDNF"    "NPHS2"   "PTPRO"   "KLK1"
+```
+
+## 3.2 WGCNA
+
+### 3.2.1 构建临床表型信息
+
+```{r}
+library(MASS)
+library(class)
+library(cluster)
+library(impute)
+library(Hmisc)
+library(WGCNA)
+# 加载数据RCC
+load("~/Dr.Du/ckd-rcc/代码归档/0.data/GSE53000.RData")
+
+datTraits = data.frame(gsm = pd[,2],
+                       cellline = pd$`patient identifier:ch1`,
+                       subtype = pd$source_name_ch1)
+# 将NA转换为normal
+datTraits$subtype <- ifelse(datTraits$subtype == "Normal kidney", "normal", "tumor")
+```
+
+### 3.2.2 确定最佳beta值
+
+```{r}
+# 加载并行计算包
+library(doParallel)
+
+# 注册并行后端
+cl <- makeCluster(detectCores() - 1)  # 使用可用核心数减1
+registerDoParallel(cl)
+powers = c(c(1:10), seq(from = 12, to=32, by=2))
+# 调用网络拓扑分析功能
+sft = pickSoftThreshold(t(expr), powerVector = powers, verbose = 5) # expr 行为样本列为基因
+# 在代码执行完毕后停止并行后端
+stopCluster(cl)
+
+# 设置网络构建参数选择范围，计算无尺度分布拓扑矩阵
+par(mfrow = c(1,2));
+par(mar = c(4,4,2,2));
+cex1 = 0.9; # 作为软阈值功率函数的无标度拓扑拟合指数
+png(filename = "./3.wgcna/scale_independence.png", width = 1600, height = 1200, res = 300)
+plot(sft$fitIndices[,1], 
+     -sign(sft$fitIndices[,3])*sft$fitIndices[,2],
+     xlab="Soft Threshold (power)", 
+     ylab="Scale Free Topology Model Fit,signed R^2", 
+     type="n",
+     main = paste("Scale independence"));
+ 
+text(sft$fitIndices[,1], 
+     -sign(sft$fitIndices[,3])*sft$fitIndices[,2],
+     labels=powers,cex=cex1,col="red");
+
+abline(h=0.9,col="red") # 这一行对应于使用 R ^ 2截断点 h
+dev.off()
+```
+
+```{r}
+png(filename = "./3.wgcna/Soft Threshold.png", width = 1600, height = 1200, res = 300)
+plot(sft$fitIndices[,1], sft$fitIndices[,5],
+     xlab="Soft Threshold (power)",ylab="Mean Connectivity", type="n",
+     main = paste("Mean connectivity"))
+ 
+text(sft$fitIndices[,1], sft$fitIndices[,5], labels=powers, cex=cex1, col="red")
+dev.off()
+sft$powerEstimate # 给出最佳软阈值
+```
+
+### 3.2.3 构建共表达矩阵
+
+```{r}
+net = blockwiseModules(
+                 t(expr),
+                 power = 16,
+                 maxBlockSize = 6000,
+                 TOMType = "unsigned", minModuleSize = 30,
+                 reassignThreshold = 0, mergeCutHeight = 0.25,
+                 numericLabels = TRUE, pamRespectsDendro = FALSE,
+                 saveTOMs = F,
+                 #saveTOMFileBase = "AS-green-FPKM-TOM",
+                 verbose = 3)
+ 
+table(net$colors)
+```
+
+### 3.2.4 可视化
+
+#### (1)模块树状图
+
+```{r}
+mergedColors = labels2colors(net$colors)
+table(mergedColors)
+# 绘制下面的树状图和模块颜色
+png(filename = "./3.wgcna/Module colors.png", width = 1600, height = 1200, res = 300)
+plotDendroAndColors(net$dendrograms[[1]], mergedColors[net$blockGenes[[1]]],
+                    "Module colors",
+                    dendroLabels = FALSE, hang = 0.03,
+                    addGuide = TRUE, guideHang = 0.05)
+dev.off()
+```
+
+#### (2)样本聚类图
+
+```{r}
+expr <- t(expr)
+nGenes = ncol(expr)
+nSamples = nrow(expr)
+#首先针对样本做个系统聚类树
+expr_tree <- hclust(dist(expr), method = "average")
+par(mar = c(0,5,2,0))
+plot(expr_tree, main = "Sample clustering", sub="", xlab="", cex.lab = 2,
+     cex.axis = 1, cex.main = 1, cex.lab=1)
+ 
+## 如果这个时候样本是有性状，或者临床表型的，可以加进去看看是否聚类合理
+#针对前面构造的样品矩阵添加对应颜色
+sample_colors <- numbers2colors(as.numeric(factor(datTraits$subtype)),
+                                colors = c("white", "green", "blue", "orange", "red"), signed = FALSE)
+ 
+## 这个给样品添加对应颜色的代码需要自行修改以适应自己的数据分析项目。
+#  sample_colors <- numbers2colors( datTraits ,signed = FALSE)
+## 如果样品有多种分类情况，而且 datTraits 里面都是分类信息，那么可以直接用上面代码，当然，这样给的颜色不明显，意义不大。
+#构造10个样品的系统聚类树及性状热图
+par(mar = c(1,4,3,1),cex = 0.8)
+plotDendroAndColors(expr_tree, sample_colors,
+                    groupLabels = colnames(sample),
+                    cex.dendroLabels = 0.4,
+                    marAll = c(1, 4, 3, 1),
+                    cex.rowText = 0.01,
+                    main = "Sample dendrogram and trait heatmap")
+```
+
+#### (3)展示模块与性状的相关性
+
+```{r}
+design <- model.matrix(~0+ datTraits$subtype)
+colnames(design) <- levels(as.factor(datTraits$subtype))
+moduleColors <- labels2colors(net$colors)
+
+# 用颜色标签重新计算 ME
+MEs0 <- moduleEigengenes(expr, moduleColors)$eigengenes
+MEs <- orderMEs(MEs0); ##不同颜色的模块的ME值矩阵(样本vs模块)
+moduleTraitCor <- cor(MEs, design , use = "p");
+moduleTraitPvalue <- corPvalueStudent(moduleTraitCor, nSamples)
+sizeGrWindow(10,6)
+ 
+# 将显示相关性及其 p 值
+textMatrix <- paste(signif(moduleTraitCor, 2), "\n(",
+                   signif(moduleTraitPvalue, 1), ")", sep = "");
+dim(textMatrix) <- dim(moduleTraitCor)
+par(mar = c(10, 8.5, 3, 3));
+ 
+# 显示热图图形中的相关值
+par(mar = c(6, 6, 4, 3))
+pdf("./3.wgcna/heatmap.pdf", width=15, height=15)
+par(mar=c(5,8,1.5,1))
+
+labeledHeatmap(Matrix = moduleTraitCor,
+                 xLabels = c("normal", "tumor"),
+                 yLabels = names(MEs),
+                 ySymbols = names(MEs),
+                 colorLabels = FALSE,
+                 colors = blueWhiteRed(50),
+                 textMatrix = textMatrix,
+                 setStdMargins = FALSE,
+                 cex.text = 1,
+                 zlim = c(-1,1),
+                 main = paste("Module-trait relationships"))
+dev.off()
+```
+
+#### (4)感兴趣性状的模块的具体基因分析
+
+计算模块与基因的相关系数
+
+```{r}
+modNames = substring(names(MEs), 3)
+geneModuleMembership = as.data.frame(cor(expr, MEs, use = "p"));
+ 
+## 算出每个模块跟基因的皮尔森相关系数矩阵
+## MEs是每个模块在每个样本里面的值
+## datExpr是每个基因在每个样本的表达量
+MMPvalue = as.data.frame(corPvalueStudent(as.matrix(geneModuleMembership), nSamples));
+names(geneModuleMembership) = paste("MM", modNames, sep="");
+names(MMPvalue) = paste("p.MM", modNames, sep="")
+```
+
+计算性状tumor与基因的相关性
+
+```{r}
+tumor = as.data.frame(design[,2]);
+
+names(tumor) = "tumor"
+ 
+geneTraitSignificance = as.data.frame(cor(expr, tumor, use = "p"));
+ 
+GSPvalue = as.data.frame(corPvalueStudent(as.matrix(geneTraitSignificance), nSamples));
+ 
+names(geneTraitSignificance) = paste("GS.", names(tumor), sep="");
+ 
+names(GSPvalue) = paste("p.GS.", names(tumor), sep="")
+
+```
+
+基因模块与性状相关
+
+```{r}
+module = "blue"
+column = match(module, modNames);
+moduleGenes = moduleColors==module;
+sizeGrWindow(7, 7);
+pdf("./3.wgcna/scatter.pdf")
+par(mfrow = c(1,1), mai = c(1, 1, 1, 0.2));
+verboseScatterplot(abs(geneModuleMembership[moduleGenes, column]),
+                     abs(geneTraitSignificance[moduleGenes, 1]),
+                     xlab = paste("Module Membership in", module, "module"),
+                     ylab = "Gene significance for RCC",
+                     main = paste("Module membership vs. gene significance\n"),
+                     cex.main = 1.2, cex.lab = 1.2, cex.axis = 1.2, col = "black")
+dev.off()
+```
+
+模块与性状的关系可视化
+
+```{r}
+# 重新计算模块特征基因
+MEs = moduleEigengenes(expr, moduleColors)$eigengenes
+## 只有连续型性状才能只有计算
+## 这里把是否属于stage4表型这个变量用0,1进行数值化。
+tumor = as.data.frame(design[,2]);
+names(tumor) = "tumor"
+
+# 将权重添加到现有的模块特征基因
+MET = orderMEs(cbind(MEs, tumor))
+ 
+# 绘制特征基因和性状之间的关系
+sizeGrWindow(5,7.5);
+pdf("./3.wgcna/Eigengene adjacency heatmap.pdf") 
+par(cex = 0.9, mai = c(9, 3, 1, 0.2))
+ 
+plotEigengeneNetworks(MET, "", marDendro = c(0,4,1,2), marHeatmap = c(3,4,1,2), cex.lab = 0.8, xLabelsAngle = 90)
+dev.off()
+
+# 单独绘制树状图
+sizeGrWindow(6,6);
+par(cex = 1.0)
+ 
+## 单独模块的聚类图
+plotEigengeneNetworks(MET, "Eigengene dendrogram", marDendro = c(0,4,2,0),
+                        plotHeatmaps = FALSE)
+ 
+# 单独绘制热图矩阵(注意: 此图将覆盖树状图)
+pdf("Eigengene adjacency heatmap.pdf")
+par(cex = 1.0, mai = c(6, 10, 1, 0.2))
+ 
+## 性状与模块热图
+plotEigengeneNetworks(MET, "Eigengene adjacency heatmap", marHeatmap = c(6,8,2,2),
+                        plotDendrograms = FALSE, xLabelsAngle = 90)
+dev.off()
+```
+
+#### (5)提取模块包含的基因名
+
+```{r}
+# 选择感兴趣的模块
+module = "blue";
+ 
+# 选择对应的基因
+genes = colnames(expr) ## 我们例子里面的probe就是基因名
+inModule = (moduleColors==module);
+gene = genes[inModule]
+head(gene)
+length(gene)
+save(gene, file = "./3.wgcna/blue_gene.Rdata")
+```
+
+## 3.3 CKD WGCNA
+
+```{r}
+library(MASS)
+library(class)
+library(cluster)
+library(impute)
+library(Hmisc)
+library(WGCNA)
+# 加载数据CKD
+load("~/Dr.Du/ckd-rcc/代码归档/0.data/GSE104954_1.RData")
+load("~/Dr.Du/ckd-rcc/代码归档/0.data/GSE104954_2.RData")
+expr <- t(cbind(expr_matrix_genes, expr_matrix_genes_2))
+pd <- rbind(pd, pd_2)
+```
+
+### 3.3.1 构建临床表型信息
+
+```{r}
+datTraits = data.frame(gsm = pd[,2],
+                       cellline = pd$source_name_ch1,
+                       subtype = pd$`diagnosis:ch1`)
+# 将NA转换为normal
+datTraits$subtype <- ifelse(is.na(datTraits$subtype), "normal", "CKD")
+```
+
+### 3.3.2 确定软阈值
+
+```{r}
+# 加载并行计算包
+library(doParallel)
+
+# 注册并行后端
+cl <- makeCluster(detectCores() - 1)  # 使用可用核心数减1
+registerDoParallel(cl)
+powers = c(c(1:10), seq(from = 12, to=20, by=2))
+# 调用网络拓扑分析功能
+sft = pickSoftThreshold(expr, powerVector = powers, verbose = 5) # expr 行为样本列为基因
+# 在代码执行完毕后停止并行后端
+stopCluster(cl)
+
+# 设置网络构建参数选择范围，计算无尺度分布拓扑矩阵
+par(mfrow = c(1,2));
+par(mar = c(4,4,2,2));
+cex1 = 0.9; # 作为软阈值功率函数的无标度拓扑拟合指数
+png(filename = "./3.wgcna/CKD_scale_independence.png", width = 1600, height = 1200, res = 300)
+plot(sft$fitIndices[,1], 
+     -sign(sft$fitIndices[,3])*sft$fitIndices[,2],
+     xlab="Soft Threshold (power)", 
+     ylab="Scale Free Topology Model Fit,signed R^2", 
+     type="n",
+     main = paste("Scale independence"));
+ 
+text(sft$fitIndices[,1], 
+     -sign(sft$fitIndices[,3])*sft$fitIndices[,2],
+     labels=powers,cex=cex1,col="red");
+
+abline(h=0.9,col="red") # 这一行对应于使用 R ^ 2截断点 h
+dev.off()
+
+```
+
+```{r}
+png(filename = "./3.wgcna/CKD_Soft Threshold.png", width = 1600, height = 1200, res = 300)
+plot(sft$fitIndices[,1], sft$fitIndices[,5],
+     xlab="Soft Threshold (power)",ylab="Mean Connectivity", type="n",
+     main = paste("Mean connectivity"))
+ 
+text(sft$fitIndices[,1], sft$fitIndices[,5], labels=powers, cex=cex1, col="red")
+dev.off()
+sft$powerEstimate # 给出最佳软阈值
+```
+
+### 3.3.3 构建共表达矩阵
+
+```{r}
+net = blockwiseModules(
+                 expr,
+                 power = 6,
+                 maxBlockSize = 6000,
+                 TOMType = "unsigned", minModuleSize = 30,
+                 reassignThreshold = 0, mergeCutHeight = 0.25,
+                 numericLabels = TRUE, pamRespectsDendro = FALSE,
+                 saveTOMs = F,
+                 #saveTOMFileBase = "AS-green-FPKM-TOM",
+                 verbose = 3)
+ 
+table(net$colors)
+```
+
+### 3.3.4 可视化
+
+#### (1)聚类图
+
+```{r}
+mergedColors = labels2colors(net$colors)
+table(mergedColors)
+# 绘制下面的树状图和模块颜色
+png(filename = "./3.wgcna/CKD_Module colors.png", width = 1600, height = 1200, res = 300)
+plotDendroAndColors(net$dendrograms[[1]], mergedColors[net$blockGenes[[1]]],
+                    "Module colors",
+                    dendroLabels = FALSE, hang = 0.03,
+                    addGuide = TRUE, guideHang = 0.05)
+dev.off()
+```
+
+#### (2)模块基因与形状相关性
+
+```{r}
+nGenes = ncol(expr)
+nSamples = nrow(expr)
+design <- model.matrix(~0+ datTraits$subtype)
+colnames(design) <- levels(as.factor(datTraits$subtype))
+moduleColors <- labels2colors(net$colors)
+
+# 用颜色标签重新计算 ME
+MEs0 <- moduleEigengenes(expr, moduleColors)$eigengenes
+MEs <- orderMEs(MEs0); ##不同颜色的模块的ME值矩阵(样本vs模块)
+moduleTraitCor <- cor(MEs, design , use = "p");
+moduleTraitPvalue <- corPvalueStudent(moduleTraitCor, nSamples)
+sizeGrWindow(10,6)
+ 
+# 将显示相关性及其 p 值
+textMatrix <- paste(signif(moduleTraitCor, 2), "\n(",
+                   signif(moduleTraitPvalue, 1), ")", sep = "");
+dim(textMatrix) <- dim(moduleTraitCor)
+par(mar = c(10, 8.5, 3, 3));
+ 
+# 显示热图图形中的相关值
+par(mar = c(6, 6, 4, 3))
+pdf("./3.wgcna/CKD_heatmap.pdf", width=15, height=15)
+par(mar=c(5,8,1.5,1))
+
+labeledHeatmap(Matrix = moduleTraitCor,
+                 xLabels = c("normal", "CKD"),
+                 yLabels = names(MEs),
+                 ySymbols = names(MEs),
+                 colorLabels = FALSE,
+                 colors = blueWhiteRed(50),
+                 textMatrix = textMatrix,
+                 setStdMargins = FALSE,
+                 cex.text = 1,
+                 zlim = c(-1,1),
+                 main = paste("Module-trait relationships"))
+dev.off()
+```
+
+#### (3)模块基因与形状的相关性
+
+```{r}
+modNames = substring(names(MEs), 3)
+geneModuleMembership = as.data.frame(cor(expr, MEs, use = "p"));
+ 
+## 算出每个模块跟基因的皮尔森相关系数矩阵
+## MEs是每个模块在每个样本里面的值
+## datExpr是每个基因在每个样本的表达量
+MMPvalue = as.data.frame(corPvalueStudent(as.matrix(geneModuleMembership), nSamples));
+names(geneModuleMembership) = paste("MM", modNames, sep="");
+names(MMPvalue) = paste("p.MM", modNames, sep="")
+```
+
+```{r}
+CKD = as.data.frame(design[,2]);
+
+names(CKD) = "CKD"
+ 
+geneTraitSignificance = as.data.frame(cor(expr, CKD, use = "p"));
+ 
+GSPvalue = as.data.frame(corPvalueStudent(as.matrix(geneTraitSignificance), nSamples));
+ 
+names(geneTraitSignificance) = paste("GS.", names(CKD), sep="");
+ 
+names(GSPvalue) = paste("p.GS.", names(CKD), sep="")
+```
+
+```{r}
+module = "darkred"
+column = match(module, modNames);
+moduleGenes = moduleColors==module;
+sizeGrWindow(7, 7);
+# 点表示基因，横坐标是基因与形状的相关性，纵坐标是基因与目标表型的相关性
+pdf("./3.wgcna/CKD_scatter.pdf")
+par(mfrow = c(1,1), mai = c(1, 0.5, 1, 0.2));
+verboseScatterplot(abs(geneModuleMembership[moduleGenes, column]),
+                     abs(geneTraitSignificance[moduleGenes, 1]),
+                     xlab = paste("Module Membership in", module, "module"),
+                     ylab = "Gene significance for Luminal",
+                     main = paste("Module membership vs. gene significance\n"),
+                     cex.main = 1.2, cex.lab = 1.2, cex.axis = 1.2, col = "black")
+dev.off()
+```
+
+#### (4)提取基因
+
+```{r}
+# 选择感兴趣的模块
+module = "darkred";
+ 
+# 选择对应的基因
+genes = colnames(expr) ## 我们例子里面的probe就是基因名
+inModule = (moduleColors==module);
+gene = genes[inModule]
+head(gene)
+length(gene)
+save(gene, file = "./3.wgcna/darkred_gene.Rdata")
+```
+
+## 3.4 DEGs WGCNA 交集得到共享基因
+
+```{r}
+# print(intersect(ckd_up_gene, rcc_up_gene))
+# [1] "LYZ"    "C3"     "NNMT"   "TIMP1"  "UBD"    "COL6A3" "LY96" 
+# print(intersect(ckd_down_gene, rcc_down_gene))
+# [1] "ALB"     "CYP27B1" "NDNF"    "NPHS2"   "PTPRO"   "KLK1"
+# 绘制venn图
+DEGs_gene <- c("LYZ", "C3", "NNMT", "TIMP1", "UBD", "COL6A3", "LY96", 
+               "ALB", "CYP27B1", "NDNF", "NPHS2", "PTPRO", "KLK1")
+save(DEGs_gene, file = "./2.DEGs/DEGs_intersect.Rdata")
+# 创建一个列表，包含CKD和RCC的up_gene
+venn_list <- list(DEGs_genes = DEGs_gene, WGCNA_genes = gene)
+
+# 绘制VENN图并保存为PNG图片
+venn.plot <- venn.diagram(
+  x = venn_list,
+  scaled = F, # 根据比例显示大小
+  alpha= 0.8, #透明度
+  lwd=1,lty=1,col=c('#FFFFCC','#CCFFFF'), #圆圈线条粗细、形状、颜色；1 实线, 2 虚线, blank无线条
+    label.col ='black' , # 数字颜色abel.col=c('#FFFFCC','#CCFFFF',......)根据不同颜色显示数值颜色
+    cex = 2, # 数字大小
+    fontface = "bold",  # 字体粗细；加粗bold
+    fill=c('#FFFFCC','#CCFFFF'), # 填充色 配色https://www.58pic.com/
+    category.names = c("DEGs_genes", "WGCNA_genes") , #标签名
+    cat.dist = 0.02, # 标签距离圆圈的远近
+    cat.pos = -180, # 标签相对于圆圈的角度cat.pos = c(-10, 10, 135)
+    cat.cex = 2, #标签字体大小
+    cat.fontface = "bold",  # 标签字体加粗
+    cat.col='black' ,   #cat.col=c('#FFFFCC','#CCFFFF',.....)根据相应颜色改变标签颜色
+    cat.default.pos = "outer",  # 标签位置, outer内;text 外
+    output=TRUE,
+    filename='./3.wgcna/DEG_WGCNA_gene_venn.png',# 文件保存
+    imagetype="png",  # 类型（tiff png svg）
+    resolution = 400,  # 分辨率
+    compression = "lzw"# 压缩算法
+)
+
+# 返回共有元素
+print(intersect(DEGs_gene, gene))
+# [1] "C3"      "NNMT"    "CYP27B1" "NPHS2"   "PTPRO"   "KLK1"
+```
+
+## 3.5 DEGs_gene GO/KEGG
+
+```{r}
+library(clusterProfiler)
+library(enrichplot)
+library(tidyverse)
+library(org.Hs.eg.db)
+library(DOSE)
+library(pathview)
+library(GOplot)
+```
+
+GO
+
+```{r}
+load("~/Dr.Du/ckd-rcc/代码归档/2.DEGs/DEGs_intersect.Rdata")
+gene_list = DEGs_gene
+# write.table(gene_list, file = "./gene_list.txt", quote = F, row.names = F, sep = "\n")
+# 转化基因名为entrez ID
+gene_entrez <- as.character(na.omit(bitr(gene_list, 
+                                            fromType = "SYMBOL", 
+                                            toType = "ENTREZID", 
+                                            OrgDb = "org.Hs.eg.db")[, 2]))
+go_enrich_results <- enrichGO(gene = gene_entrez,
+                              OrgDb = "org.Hs.eg.db",
+                              ont = "ALL"  ,     #One of "BP", "MF"  "CC"  "ALL" 
+                              pvalueCutoff = 0.05,
+                              qvalueCutoff= 0.05,
+                              readable = TRUE)
+
+## dotplot气泡图
+# 如果enrichGO的ont为'ALL'
+dotp <- dotplot(go_enrich_results, font.size = 10, split = "ONTOLOGY") +
+  facet_grid(ONTOLOGY~., scale="free") +     
+  theme(legend.key.size = unit(10, "pt"),  # 调整图例大小
+        plot.margin = unit(c(1,1,1,1), 'lines'))  # 调整四周留白大小
+
+ggsave(dotp,filename = './4.KEGG-GO/GO_dotplot_all.png',width =10,height =10)
+```
+
+KEGG
+
+```{r}
+library(ggplot2)
+library(clusterProfiler)
+your_genes = bitr(gene_list,'SYMBOL','ENTREZID','org.Hs.eg.db')[,2];your_genes
+your_kk <- enrichKEGG(gene = your_genes,
+                      organism = 'hsa',
+                      pvalueCutoff = 0.9,
+                      qvalueCutoff =0.9)
+# 转换为数据框
+kegg_df <- as.data.frame(your_kk) %>%
+  mutate(RichFactor = Count / as.numeric(sub("/\\d+", "", BgRatio)))
+
+base_plot <- ggplot(kegg_df, 
+       aes(x = RichFactor, 
+           y = reorder(Description, RichFactor))) +
+  geom_point(aes(size = Count, 
+                 color = -log10(p.adjust))) +
+  scale_color_gradient(low = "blue", 
+                       high = "red",
+                       name = "-log10(FDR)") +
+  scale_size_continuous(range = c(3, 8), 
+                        name = "Gene Count") +
+  labs(x = "Rich Factor (Gene Ratio)", 
+       y = "KEGG Pathway",
+       title = "KEGG Pathway Enrichment") +
+  theme_bw(base_size = 12)
+
+print(base_plot)
+
+ggsave(base_plot,filename = './4.KEGG-GO/KEGG_dotplot_all.png',width =10,height =10)
+```
+
+#### 共享基因的富集分析
+
+```{r}
+# GO 弦图
+gene_list = c("C3", "NNMT", "CYP27B1", "NPHS2", "PTPRO", "KLK1")
+
+
+```
+
+# 4 机器学习
+
+三种机器学习方法筛选重要基因
+
+```{r}
+library(randomForest)
+library(ggplot2)
+library(ggpubr)
+library(glmnet)
+library(survival)
+library(caret)
+library(e1071)
+
+LASSO = function(data) {
+  #参数 family 规定了回归模型的类型：
+  # family="gaussian" 适用于一维连续因变量（univariate）
+  # family="mgaussian" 适用于多维连续因变量（multivariate）
+  # family="poisson" 适用于非负次数因变量（count）
+  # family="binomial" 适用于二元离散因变量（binary）
+  # family="multinomial" 适用于多元离散因变量（category）
+  
+  set.seed(666666)
+  
+  if (!is.null(data$Group)) {
+    group = as.factor(data$Group)
+    data$Group = NULL
+    
+    data <- sapply(data.frame(data), as.numeric)
+    
+    family = ""
+    if (length(unique(group)) == 2) {
+      family = "binomial"
+      print("检测到二元离散因变量。")
+    } else {
+      family = "multinomial"
+      print("检测到多元离散因变量。")
+    }
+    
+    f1 = glmnet(data,
+                group,
+                family = family,
+                nlambda = 100,
+                alpha = 1) #这里alpha=1为LASSO回归，如果等于0就是岭回归
+    plot(f1, xvar = "lambda", label = TRUE)
+    predict(f1, newx = data, type = "response")
+    
+    cvfit = cv.glmnet(data, group, family = family)
+    plot(cvfit)
+    result = coef(cvfit, s = "lambda.min")
+    
+    print(result)
+    
+    if (length(result@i) == 1) {
+      return("LASSO无结果。")
+    }
+    
+    cat("LASSO结果：\n")
+    cat(paste(result@Dimnames[[1]][result@i + 1][2:length(result@i)], collapse = " "))
+    cat("\n")
+    return(result)
+    
+  } else if (!is.null(data$Time) & !is.null(data$Status)) {
+    print("将进行Cox回归。")
+    time = as.numeric(data$Time)
+    status = as.numeric(data$Status)
+    data$Time = data$Status = NULL
+    
+    data <- sapply(data.frame(data), as.numeric)
+    
+    y <-  Surv(time, status)
+    fit <- glmnet(data, y, family = "cox")
+    
+    plot(fit, label = T)
+    plot(fit, xvar = "lambda", label = T)
+    
+    lasso_fit <- cv.glmnet(data, y, family = "cox")
+    
+    plot(lasso_fit)
+    result = coef(lasso_fit, s = "lambda.min")
+    
+    print(result)
+    
+    if (length(result@i) == 1) {
+      return("LASSO无结果。")
+    }
+    
+    cat("LASSO结果：\n")
+    cat(paste(result@Dimnames[[1]][result@i + 1][2:length(result@i)], collapse = " "))
+    cat("\n")
+    return(result)
+  } else {
+    print("不支持输入的数据。")
+  }
+}
+
+SVM_RFE = function(data, sizes = 2^(2:4)){
+  set.seed(666666)
+  group = data$Group
+  data$Group = NULL
+  
+  group = as.factor(group)
+  group = as.numeric(group)
+  svm = rfe(x = data, y = group, sizes = sizes, rfeControl = rfeControl(functions = lmFuncs, number = 200 ) )
+  
+  print("SVM-RFE结果：")
+  print(svm)
+  
+  svm2 = rfe(x = data, y = group, sizes = sizes, rfeControl = rfeControl(functions = lmFuncs, rerank = T, number = 200 ))
+  
+  plot(xyplot(svm$results$RMSE + svm2$results$RMSE ~ svm$results$Variables, type = c("g", "p", "l"), auto.key = T))
+
+  print("最优模型：")
+  print(svm$optVariables)
+}
+
+RF = function(data, findMtry = T, mtry = NA, ntree = 1000){
+  set.seed(666666)
+  
+  group = as.factor(data$Group)
+  data$Group = NULL
+  
+  m = NULL
+  
+  if (findMtry) {
+    print("开始寻找最合适的mtry...")
+    # 找mtry
+    n <- length(names(data))     #计算数据集中自变量个数，等同n=ncol(train_data)
+    rate = 1     #设置模型误判率向量初始值
+    
+    for(i in 1:(n-1)){
+      set.seed(666666)
+      rf_train<-randomForest(as.factor(group)~.,data = data,mtry = i,ntree=ntree)
+      rate[i]<-mean(rf_train$err.rate)   #计算基于OOB数据的模型误判率均值
+      print(paste(i, " / ", n - 1))    
+    }
+    
+    m <- which.min(rate)
+    
+    print("所有mtry：")
+    print(rate)
+    print(paste("最合适mtry为：", m))
+    
+    plot(rate)
+  }
+  
+  if (!is.null(m)) {
+    rf_train<-randomForest(as.factor(group)~.,data=data,mtry=m,ntree=ntree,importance=TRUE,proximity=TRUE)    
+  } else if(!is.na(mtry)){
+    rf_train<-randomForest(as.factor(group)~.,data=data,mtry=mtry,ntree=ntree,importance=TRUE,proximity=TRUE)    
+  }
+  else {
+    rf_train<-randomForest(as.factor(group)~.,data=data,ntree=ntree,importance=TRUE,proximity=TRUE)    
+  }
+  
+  oob.error.data <- data.frame(
+    Trees=rep(1:nrow(rf_train$err.rate), times=3),
+    Type=rep(colnames(rf_train$err.rate), each=nrow(rf_train$err.rate)),
+    Error=c(rf_train$err.rate[,colnames(rf_train$err.rate)[1]],
+            rf_train$err.rate[,colnames(rf_train$err.rate)[2]],
+            rf_train$err.rate[,colnames(rf_train$err.rate)[3]]))
+  
+  plot(ggplot(oob.error.data, aes(x=Trees, y=Error)) + geom_line(aes(color=Type)))
+  
+  importance<-importance(rf_train)
+  
+  barplot(rf_train$importance[,1],main="输入变量重要性测度指标柱形图")
+  box()
+  
+  
+  data.imp = importance
+  print(rf_train)    #展示随机森林模型简要信息
+  hist(treesize(rf_train))   #展示随机森林模型中每棵决策树的节点数
+  
+  data.imp = data.frame(
+    data.imp
+  )
+  data.imp$Gene = rownames(data.imp)
+  # data.imp$important = data.imp$MeanDecreaseAccuracy
+  data.imp$important = data.imp$MeanDecreaseGini
+  
+  plot(ggdotchart(data.imp, x = "Gene", y = "MeanDecreaseGini",
+                  color = "MeanDecreaseGini",
+                  dot.size = 3,  
+                  sorting = "descending",                        # Sort value in descending order
+                  add = "segments",                             # Add segments from y = 0 to dots
+                  ggtheme = theme_pubr()                        # ggplot2 theme
+  ))
+  
+  return(data.imp)
+}
+
+g = "C3
+NNMT
+CYP27B1
+NPHS2
+PTPRO
+KLK1" 
+
+
+g = strsplit(g, "\n")
+g = g[[1]]
+
+# RCC表达矩阵
+load("~/Dr.Du/ckd-rcc/代码归档/0.data/GSE53000.RData")
+d = subset(expr, rownames(expr) %in% g)
+d = data.frame(t(d))
+
+# 构建样本诊断信息
+colnames(pd)
+clinical <- pd[, c("geo_accession", "tissue:ch1")]
+colnames(clinical) <- c("ID", "group")
+clinical$group <- ifelse(clinical$group == "normal adult kidney", 0, 1)
+clinical$group <- gsub("stage ", "", clinical$group)
+clinical$group <- as.numeric(clinical$group)
+group = clinical$group
+
+name = rownames(d)
+d = mapply(as.numeric, d)
+d = data.frame(d)
+rownames(d) = name
+d$Group = group
+
+result.LASSO = LASSO(d)
+# [1] "检测到二元离散因变量。"
+# 7 x 1 sparse Matrix of class "dgCMatrix"
+#                     s1
+# (Intercept) -2.2821745
+# PTPRO        .        
+# NPHS2        .        
+# NNMT         0.7455267
+# KLK1         .        
+# CYP27B1     -2.6072139
+# C3           1.2550960
+# LASSO结果：
+# NNMT CYP27B1 C3
+result.SVM = SVM_RFE(d)
+# [1] "SVM-RFE结果："
+# 
+# Recursive feature selection
+# 
+# Outer resampling method: Bootstrapped (200 reps) 
+# 
+# Resampling performance over subset size:
+# 
+#  Variables   RMSE Rsquared    MAE  RMSESD RsquaredSD   MAESD Selected
+#          4 0.1658   0.7158 0.1113 0.04458     0.1569 0.02179        *
+#          6 0.1705   0.6977 0.1150 0.04646     0.1651 0.02342         
+# 
+# The top 4 variables (out of 4):
+#    CYP27B1, NNMT, KLK1, PTPRO
+# 
+# [1] "最优模型："
+# [1] "CYP27B1" "NNMT"    "KLK1"    "PTPRO"
+result.RF = RF(d)
+# [1] "开始寻找最合适的mtry..."
+# [1] "1  /  5"
+# [1] "2  /  5"
+# [1] "3  /  5"
+# [1] "4  /  5"
+# [1] "5  /  5"
+# [1] "所有mtry："
+# [1] 0.1213833 0.1211545 0.1239406 0.1213219 0.1215166
+# [1] "最合适mtry为： 2"
+# 
+# Call:
+#  randomForest(formula = as.factor(group) ~ ., data = data, mtry = m,      ntree = ntree, importance = TRUE, proximity = TRUE) 
+#                Type of random forest: classification
+#                      Number of trees: 1000
+# No. of variables tried at each split: 2
+# 
+#         OOB estimate of  error rate: 3.23%
+# Confusion matrix:
+#   0  1 class.error
+# 0 4  2   0.3333333
+# 1 0 56   0.0000000
+
+
+```
+
+```{r}
+library(VennDiagram)
+library(RColorBrewer)
+library(ggplot2)
+LASSO <- c("NNMT", "CYP27B1", "C3")
+SVM <- c("NNMT", "CYP27B1", "KLK1", "PTPRO")
+RF <- c("NNMT", "C3", "NPHS2", "KLK1", "CYP27B1")
+
+library(ggVennDiagram)
+ggvenn <- ggVennDiagram(
+  list(
+    LASSO = LASSO,
+    SVM = SVM,
+    RF = RF
+  ),
+  label_alpha = 0,
+  edge_size = 0.5
+) +
+  scale_fill_gradient(low = "#FFFFCC", high = "#CCFFFF") +
+  theme(legend.position = "none") +
+  labs(title = "Venn Diagram with ggplot2 Style")
+
+ggsave("ggvenn.png", ggvenn, dpi=600, width=8, height=6)
+```
+
+# 5 免疫浸润CIBERSORTx
+
+```{r}
+remove(list = ls()) #一键清空
+#加载包
+library(ggplot2)
+library(reshape2)
+library(ggpubr)
+library(dplyr)
+```
+
+### 5.1 cibersort分析
+
+```{r}
+# 下载Cibersort R包
+library(devtools)
+devtools::install_github("Moonerss/CIBERSORT")
+# 加载Cibersort R包
+library(CIBERSORT)
+# 加载LM22.txt文件，这是22种免疫细胞的marker基因
+sig_matrix <- system.file("extdata", "LM22.txt", package = "CIBERSORT")
+# 构建自己要分析的表达量文件GSE104954
+load("./0.data/GSE104948_1.RData")
+load("./0.data/GSE104948_2.RData")
+expr <- cbind(expr_matrix_genes, expr_matrix_genes_2)
+expr_file <- as.matrix(expr)
+
+# 开始分析
+results <- cibersort(sig_matrix, expr_file)
+save(results, file = "./5.免疫浸润/GSE53757_cibersort_results.Rdata")
+
+```
+
+## 5.2 分组绘图
+
+```{r}
+pd <- rbind(pd, pd_2)
+colnames(pd)
+phenotype = pd[, c("geo_accession", "tissue:ch1")]
+colnames(phenotype) <- c("ID", "group")
+phenotype$group <- ifelse(phenotype$group == "normal kidney", "normal", "RCC")
+group_list <- phenotype$group %>% 
+  factor(.,levels = c("normal","RCC"))
+table(group_list)
+
+# 数据粗处理
+TME_data <- as.data.frame(results[,1:22])
+ 
+TME_data$group <- group_list
+TME_data$sample <- row.names(TME_data)
+ 
+# 融合数据
+TME_New = melt(TME_data)
+ 
+# 使用 group，sample 作为 id 变量
+ 
+colnames(TME_New)=c("Group","Sample","Celltype","Composition")  #设置行名
+head(TME_New)
+
+## 绘图
+# 3.3 出图
+if(T){
+  mytheme <- theme(plot.title = element_text(size = 12,color="black",hjust = 0.5),
+                   axis.title = element_text(size = 12,color ="black"), 
+                   axis.text = element_text(size= 12,color = "black"),
+                   panel.grid.minor.y = element_blank(),
+                   panel.grid.minor.x = element_blank(),
+                   axis.text.x = element_text(angle = 45, hjust = 1 ),
+                   panel.grid=element_blank(),
+                   legend.position = "top",
+                   legend.text = element_text(size= 12),
+                   legend.title= element_text(size= 12)
+  ) }
+ 
+box_TME <- ggplot(TME_New, aes(x = Celltype, y = Composition))+ 
+  labs(y="Cell composition",x= NULL,title = "GSE53757 TME Cell composition")+  
+  geom_boxplot(aes(fill = Group),position=position_dodge(0.5),width=0.5,outlier.alpha = 0)+ 
+  scale_fill_manual(values = c("#1CB4B8", "#EB7369"))+
+  theme_classic() + mytheme + 
+  stat_compare_means(aes(group =  Group),
+                     label = "p.signif",
+                     method = "wilcox.test",
+                     hide.ns = T)
+ 
+box_TME
+ggsave("./5.免疫浸润/CKD_GSE53757_TME.png",box_TME,height=15,width=25,unit="cm")
+```
+
+### 5.3标志基因与CKD免疫细胞的相关性
+
+```{r}
+# 加载包
+library(limma)
+library(ggplot2)
+library(ggpubr)
+library(ggExtra)
+
+immuneFile = "./5.免疫浸润/cibersort_results.Rdata" #免疫结果文件
+load("./0.data/GSE104954_1.RData")
+load("./0.data/GSE104954_2.RData")
+expr <- cbind(expr_matrix_genes, expr_matrix_genes_2)
+expr_file <- as.matrix(expr)
+expFile = expr_file #表达输入文件
+gene =  c("NNMT", "CYP27B1", "C3") #基因名称
+pFilter = 0.05 #CIBERSORT结果过滤条件
+
+load(immuneFile)
+colnames(results)
+results <- as.data.frame(results)
+immune <- subset(results,results$Correlation > 0.3)
+immune <- as.matrix(immune[, 1:(ncol(immune)-3)])
+
+#读取表达文件，并对输入文件整理
+exp <- as.matrix(expFile)
+data <- avereps(exp)
+data <- subset(data, rownames(data) %in% gene)
+exp_data <- t(data)
+# 取交集
+sameSample <- intersect(row.names(immune),row.names(exp_data))
+immune1 <- immune[sameSample,]
+exp1 <- exp_data[sameSample,]
+
+# 循环(手动改变1，2，3)
+outTab <- data.frame()
+x <- as.numeric(exp1[,3])
+
+# 输出全表格
+for(j in colnames(immune1)[1:22]){
+  y <- as.numeric(immune1[,j])
+  if(sd(y) > 0.001){
+    df1 <- as.data.frame(cbind(x, y))
+    corT <- cor.test(x, y, method = "spearman", exact = FALSE)
+    cor <- corT$estimate
+    pValue <- corT$p.value
+    a <- as.data.frame(list(cell = j, pValue = pValue, Cor = cor))
+    outTab=rbind(outTab, a)
+  }}
+
+write.table(outTab, file = "./5.免疫浸润/C3_TME_all.txt")
+```
+
+绘制相关性图
+
+```{r}
+CYP27B1 <- read.table("./5.免疫浸润/CYP27B1_TME_all.txt", header = T)
+NNMT <- read.table("./5.免疫浸润/NNMT_TME_all.txt", header = T)
+C3 <- read.table("./5.免疫浸润/C3_TME_all.txt", header = T)
+
+# TME cell list
+TME_cell <- c("B cells memory", "Plasma cells", "T cells CD8", 
+              "T cells CD4 naive", "T cells CD4 memory resting" ,
+              "T cells CD4 memory activated", "T cells follicular helper", 
+              "T cells regulatory (Tregs)", "T cells gamma delta", 
+              "NK cells resting", "NK cells activated", 
+              "Macrophages M0", "Macrophages M1", "Macrophages M3", 
+              "Dendritic cells resting", "Dendritic cells activated","Eosinophils")
+CYP27B1 <- subset(CYP27B1, CYP27B1$cell %in% TME_cell)
+NNMT <- subset(NNMT, NNMT$cell %in% TME_cell)
+C3 <- subset(C3, C3$cell %in% TME_cell)
+
+# 构建相关性及其 p 值列表
+cyp27b1 <- paste(signif(CYP27B1$Cor, 2), "\n(",
+              signif(CYP27B1$pValue, 1), ")", sep = "")
+
+nnmt <- paste(signif(NNMT$Cor, 2), "\n(",
+               signif(NNMT$pValue, 1), ")", sep = "")
+
+c3 <- paste(signif(C3$Cor, 2), "\n(",
+               signif(C3$pValue, 1), ")", sep = "")
+
+matrix <- as.data.frame(list(cyp27b1, nnmt, c3))
+colnames(matrix) <- c("CYP27B1", "NNMT", "C3")
+
+Cor <- as.data.frame(list(CYP27B1 = CYP27B1$Cor, NNMT = NNMT$Cor, C3$Cor))
+Pvalue <- as.data.frame(list(CYP27B1 = CYP27B1$pValue, NNMT = NNMT$pValue, C3$pValue))
+
+ 
+# 显示热图图形中的相关值
+pdf("./5.免疫浸润/GSE53757_3genes_TME.pdf", width = 12, height = 8)
+par(mar = c(6, 12, 2, 2))
+labeledHeatmap(Matrix = Cor,
+               xLabels = c("CYP27B1", "NNMT", "C3"),
+               yLabels = CYP27B1$cell,
+                 # ySymbols = names(MEs),
+               colorLabels = FALSE,
+               colors = blueWhiteRed(50),
+               textMatrix = matrix,
+               setStdMargins = FALSE,
+               cex.text = 1,    # 调整相关系数值字体大小
+               cex.axis = 0.6,    # 缩小标签大小
+               zlim = c(-1,1),
+               main = paste("GSE53757 gene-TME relationships"))
+dev.off()
+```
+
+# 6 临床分析
+
+## 6.1 验证基因集的表达
+
+```{r}
+# 加载必要的包
+library(GEOquery)
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(ggpubr)
+
+# 1. 数据获取和预处理
+# 替换"GSE104948 "GSE32591" "GSE66494"为你想要分析的GEO数据集编号
+gse <- getGEO("GSE104948", destdir = './0.data/', getGPL = TRUE)
+expr_data <- exprs(gse[[1]])
+gpl_id <- annotation(gse[[1]])
+gpl <- getGEO(gpl_id, destdir = './0.data/')
+
+# 提取探针ID和基因符号的映射
+probe_to_gene <- Table(gpl)[, c("ID", "Symbol")]
+
+# 将表达矩阵中的探针ID转换为基因符号
+expr_matrix_genes <- merge(probe_to_gene, as.data.frame(expr_data), by.x = "ID", by.y = "row.names")
+expr_matrix_genes <- expr_matrix_genes[, -1]  # 去掉探针ID列
+rownames(expr_matrix_genes) <- expr_matrix_genes$Symbol
+expr_matrix_genes <- expr_matrix_genes[, -1]  # 去掉基因符号列
+
+# 提取临床信息
+pd <- pData(gse[[1]])
+# 保存
+save(expr_matrix_genes, pd, file = "./0.data/GSE104948_1.RData")
+
+library(GEOquery)
+
+# 提取表达矩阵
+expr_matrix <- exprs(gse[[2]])
+
+# 下载GPL数据
+GPL22945 <- getGEO('GPL22945', destdir = './0.data/')
+GPL24120 <- getGEO('GPL24120', destdir = './0.data/')
+
+# 提取探针ID和基因符号的映射
+probe_to_gene_1 <- Table(GPL22945)[, c("ID", "Symbol", "ENTREZ_GENE_ID")]
+probe_to_gene_2 <- Table(GPL24120)[, c("ID", "ENTREZ_GENE_ID")]
+probe_to_gene <- merge(probe_to_gene_1, probe_to_gene_2, by = "ENTREZ_GENE_ID", all = TRUE)
+probe_to_gene <- probe_to_gene[, -c(1,2)]  # 去掉前两列
+colnames(probe_to_gene) <- c("Symbol", "ID")
+# 去除值为NA的行
+probe_to_gene <- na.omit(probe_to_gene)
+
+# 将表达矩阵中的探针ID转换为基因符号
+expr_matrix_genes <- merge(probe_to_gene, as.data.frame(expr_matrix), by.x = "ID", by.y = "row.names")
+expr_matrix_genes <- expr_matrix_genes[, -1]  # 去掉探针ID列
+rownames(expr_matrix_genes) <- expr_matrix_genes$Symbol
+expr_matrix_genes_2 <- expr_matrix_genes[, -1]  # 去掉基因符号列
+
+# 提取临床信息
+pd_2 <- pData(gse[[2]])
+
+# 保存
+save(expr_matrix_genes_2, pd_2, file = "./0.data/GSE104948_2.RData")
+
+```
+
+```{r}
+# 加载数据
+expr_data <- cbind(expr_matrix_genes, expr_matrix_genes_2)
+pheno_data <- rbind(pd, pd_2)
+
+# 假设分组信息在 pheno_data 的 "group" 列中
+# 如果不是，请替换为正确的列名
+pheno_data$group <- ifelse(pheno_data$`tissue:ch1` == "normal kidney", "normal", "RCC")
+group_info <- pheno_data$group
+
+# 2. 提取目标基因表达数据
+target_genes <- c("CYP27B1", "NNMT", "C3")  # 替换为你的目标基因名称
+gene_data <- expr_data[rownames(expr_data) %in% target_genes, ]
+
+# 转换数据格式
+gene_data_long <- as.data.frame(t(gene_data)) %>%
+  mutate(Group = group_info) %>%
+  pivot_longer(cols = all_of(target_genes), names_to = "Gene", values_to = "Expression")
+
+# 3. 数据可视化
+p <- ggplot(gene_data_long, aes(x = Gene, y = Expression, fill = Group)) +
+  geom_bar(stat = "summary", fun = "mean", position = "dodge", color = "black", width = 0.7) +
+  geom_errorbar(stat = "summary", fun.data = "mean_se", position = position_dodge(0.7), width = 0.2) +
+  scale_fill_manual(values = c("normal" = "#4ECDC4", "RCC" = "#FF6B6B")) +
+  labs(title = "Expression of Genes in GSE53757", x = "Gene", y = "Expression Level") +
+  theme_classic(base_size = 14) +
+  stat_compare_means(aes(group = Group), method = "wilcox.test", label = "p.signif", label.y = max(gene_data_long$Expression) * 0.4)
+ggsave(p, filename = './6.基因表达验证/CKD_GSE53757_expression.png', width = 10, height = 6, dpi = 300)
+
+
+# 4. 统计检验
+stat_results <- gene_data_long %>%
+  group_by(Gene) %>%
+  summarise(
+    p_value = t.test(Expression ~ Group)$p.value,
+    t_statistic = t.test(Expression ~ Group)$statistic
+  )
+
+print(stat_results)
+# A tibble: 3 × 3
+#   Gene     p_value t_statistic
+#   <chr>      <dbl>       <dbl>
+# 1 C3      6.58e-14        9.28
+# 2 CYP27B1 1.48e-12      -12.2 
+# 3 NNMT    4.58e-14        8.94
+```
+
+### CPTAC验证表达差异
+
+```{r}
+library(DESeq2)
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(ggpubr)
+# 加载CPTAC数据
+load('~/Dr.Du/RCA/CPTAC-RCC/clinical/id_list.Rdata')
+pd_data <- id_list
+load('~/Dr.Du/RCA/CPTAC-RCC/kid_RNA_seq/COUNT_Symbol_matrix.Rdata')
+expr_data <- COUNT_Symbol_matrix
+
+# 提取目标基因表达数据
+target_genes <- c("ATP12A", "FOXI1", "PFKP")
+gene_data <- expr_data[rownames(expr_data) %in% target_genes, ]
+
+clinical_info <- data.frame(colnames(expr_data))
+clinical_info$group <- ifelse(clinical_info$colnames.expr_data. %in% pd_data$entity_submitter_id, "RCC", "normal")
+colnames(clinical_info) <- c("ID", "group")
+rownames(clinical_info) <- clinical_info$ID
+# 构建DESeq2对象
+dds <- DESeqDataSetFromMatrix(countData = expr_data,
+                              colData = clinical_info,
+                              design = ~ 1)
+
+# 进行归一化
+dds <- DESeq(dds)
+normalized_counts <- counts(dds, normalized = TRUE)
+
+# 提取归一化后的目标基因表达数据
+normalized_gene_data <- normalized_counts[rownames(normalized_counts) %in% target_genes, ]
+normalized_gene_data <- t(normalized_gene_data)
+normalized_gene_data <- as.data.frame(normalized_gene_data)
+normalized_gene_data$ID <- rownames(normalized_gene_data)
+merged_data <- merge(normalized_gene_data, clinical_info, by = "ID")
+
+# 将基因表达数据转换为长格式
+gene_data_long <- merged_data %>%
+  pivot_longer(cols = all_of(target_genes), names_to = "Gene", values_to = "Expression")
+
+# 绘制柱状图并添加统计学标注
+p <- ggplot(gene_data_long, aes(x = Gene, y = Expression, fill = group)) +
+  geom_bar(stat = "summary", fun = "mean", position = "dodge", color = "black", width = 0.7) +
+  geom_errorbar(stat = "summary", fun.data = "mean_se", position = position_dodge(0.7), width = 0.2) +
+  scale_fill_manual(values = c("normal" = "#4ECDC4", "RCC" = "#FF6B6B")) +
+  labs(title = "Expression of Genes in RCC vs Control", x = "Gene", y = "Expression Level") +
+  theme_classic(base_size = 14) +
+  stat_compare_means(aes(group = group), method = "wilcox.test", label = "p.signif", label.y = max(gene_data_long$Expression) * 1.1)
+
+# 显示柱状图
+print(p)
+
+# 保存柱状图为PNG图片
+ggsave(filename = './6.基因表达验证/RCC_gene_expression.png', plot = p, width = 10, height = 6)
+
+# 统计检验结果
+stat_results <- gene_data_long %>%
+  group_by(Gene) %>%
+  summarise(
+    p_value = wilcox.test(Expression ~ group)$p.value,
+    t_statistic = wilcox.test(Expression ~ group)$statistic
+  )
+
+print(stat_results)
+```
+
+### TCGA验证表达
+
+```{r}
+load("~/Dr.Du/RCA/TCGA-RCC/TCGA_KIRC_counts/normal_matrix.Rdata")
+load("~/Dr.Du/RCA/TCGA-RCC/TCGA_KIRC_counts/tumor_matrix.Rdata")
+expr_data <- cbind(normal_matrix, tumor_matrix)
+colnames(expr_data) <- substr(colnames(expr_data), 1,12)
+normal <- as.data.frame(colnames(normal_matrix))
+normal$`colnames(normal_matrix)` <- substr(normal$`colnames(normal_matrix)`, 1,12)
+normal$group <- "normal"
+colnames(normal) <- c("ID", "group")
+tumor <- as.data.frame(colnames(tumor_matrix))
+tumor$`colnames(tumor_matrix)` <- substr(tumor$`colnames(tumor_matrix)`, 1,12)
+tumor$group <- "RCC"
+colnames(tumor) <- c("ID", "group")
+pd_data <- rbind(normal, tumor)
+
+# 提取目标基因表达数据
+target_genes <- c("CYP27B1", "C3", "NNMT")
+gene_data <- expr_data[rownames(expr_data) %in% target_genes, ]
+
+# 转置表达矩阵并合并临床数据
+gene_data <- t(gene_data)
+gene_data <- as.data.frame(gene_data)
+gene_data$ID <- rownames(gene_data)
+gene_data$ID <- gsub("\\.", "-", gene_data$ID)
+merged_data <- merge(gene_data, pd_data, by = "ID")
+
+# 将基因表达数据转换为长格式
+gene_data_long <- merged_data %>%
+  pivot_longer(cols = all_of(target_genes), names_to = "Gene", values_to = "Expression")
+
+# 绘制柱状图并添加统计学标注
+p <- ggplot(gene_data_long, aes(x = Gene, y = Expression, fill = group)) +
+  geom_bar(stat = "summary", fun = "mean", position = "dodge", color = "black", width = 0.7) +
+  geom_errorbar(stat = "summary", fun.data = "mean_se", position = position_dodge(0.7), width = 0.2) +
+  scale_fill_manual(values = c("normal" = "#4ECDC4", "RCC" = "#FF6B6B")) +
+  labs(title = "Expression of Genes in TCGA", x = "Gene", y = "Expression Level") +
+  theme_classic(base_size = 14) +
+  stat_compare_means(aes(group = group), method = "wilcox.test", label = "p.signif", label.y = 100000)
+
+# 显示柱状图
+print(p)
+
+# 保存柱状图为PNG图片
+ggsave(filename = './6.基因表达验证/TCGA_gene_expression.png', plot = p, width = 10, height = 6)
+
+# 统计检验结果
+stat_results <- gene_data_long %>%
+  group_by(Gene) %>%
+  summarise(
+    p_value = wilcox.test(Expression ~ group)$p.value,
+    t_statistic = wilcox.test(Expression ~ group)$statistic
+  )
+
+print(stat_results)
+
+```
+
+## 6.2 绘制ROC曲线
+
+验证使用CKD GSE104948 GSE32591 GSE66494 data set RCC GSE53000 GSE53757
+
+```{r}
+# 加载必须的包并做参数设置
+library(GEOquery)
+library(pROC)
+library(ggplot2)
+library(dplyr)
+
+```
+
+```{r}
+# 加载数据
+load("./0.data/GSE104948_1.RData")
+load("./0.data/GSE104948_2.RData")
+
+# 合并表达矩阵和临床信息
+expr_data <- cbind(expr_matrix_genes, expr_matrix_genes_2)
+pheno_data <- rbind(pd, pd_2)
+pheno_data <- pd
+# 假设分组信息在 pheno_data 的 "diagnosis:ch1" 列中
+pheno_data$group <- ifelse(is.na(pheno_data$`specimen id:ch1`), "normal", "CKD")
+group_info <- pheno_data$group
+
+# 提取目标基因表达数据
+target_genes <- c("CYP27B1", "NNMT", "C3")
+gene_data <- expr_data[rownames(expr_data) %in% target_genes, ]
+
+# 转换数据格式
+gene_data_long <- as.data.frame(t(gene_data)) %>%
+  mutate(Group = group_info)
+
+# 对表达值进行适当转换
+gene_data_long$CYP27B1 <- -gene_data_long$CYP27B1  # 如果CYP27B1在病例组中的表达低于对照组
+
+# 绘制ROC曲线
+roc_plots <- list()
+for (gene in target_genes) {
+  roc_obj <- roc(gene_data_long$Group, gene_data_long[[gene]], levels = c("normal", "CKD"), direction = "<")
+  auc_value <- auc(roc_obj)
+  roc_plot <- ggroc(roc_obj) +
+    labs(title = paste("ROC Curve for GSE66494", gene),
+         x = "1 - Specificity",
+         y = "Sensitivity") +
+    theme_minimal() +
+    theme(panel.border = element_rect(color = "black", fill = NA, size = 1)) +
+    annotate("text", x = 0.75, y = 0.25, label = paste("AUC =", round(auc(roc_obj), 2)), size = 5)
+  roc_plots[[gene]] <- roc_plot
+}
+# 显示ROC曲线
+print(roc_plots)
+
+# 保存ROC曲线为PNG图片
+for (gene in target_genes) {
+  ggsave(filename = paste0('./6.基因表达验证/GSE53757_ROC_', gene, '.png'), plot = roc_plots[[gene]], width = 8, height = 6)
+}
+```
+
+```{r}
+# 加载必要的包
+library(pROC)
+library(ggplot2)
+
+# 创建一个空的数据框，用于存储所有基因的ROC曲线数据
+roc_data <- data.frame()
+
+# 循环计算每个基因的ROC曲线，并将数据存储到roc_data中
+auc_values <- data.frame(Gene = character(), AUC = numeric(), stringsAsFactors = FALSE)
+for (gene in target_genes) {
+  roc_obj <- roc(gene_data_long$Group, gene_data_long[[gene]], levels = c("normal", "CKD"), direction = "<")
+  auc_value <- auc(roc_obj)
+  
+  # 提取ROC曲线数据
+  roc_df <- data.frame(
+    Specificity = 1 - roc_obj$specificities,
+    Sensitivity = roc_obj$sensitivities,
+    Gene = gene
+  )
+  
+  # 合并到总数据框中
+  roc_data <- rbind(roc_data, roc_df)
+  
+  # 保存AUC值
+  auc_values <- rbind(auc_values, data.frame(Gene = gene, AUC = round(auc_value, 2)))
+}
+
+# 为每个基因设置不同的标注位置，避免文字重叠
+label_positions <- data.frame(
+  Gene = target_genes,
+  x = c(0.6, 0.6, 0.6),  # 根据需要调整每个基因的x位置
+  y = c(0.2, 0.3, 0.4)   # 根据需要调整每个基因的y位置
+)
+
+# 合并AUC值和标注位置
+label_positions <- merge(label_positions, auc_values, by = "Gene")
+
+# 绘制多条ROC曲线
+p <- ggplot(roc_data, aes(x = Specificity, y = Sensitivity, color = Gene)) +
+  geom_line(size = 1) +
+  labs(title = "ROC Curves for GSE66494",
+       x = "1 - Specificity",
+       y = "Sensitivity",
+       color = "Gene") +
+  theme_minimal() +
+  theme(panel.border = element_rect(color = "black", fill = NA, size = 1)) +
+  geom_text(data = label_positions, 
+            aes(x = x, y = y, label = paste(Gene, "AUC =", AUC)), 
+            inherit.aes = FALSE, size = 4, hjust = 0)
+
+# 显示ROC曲线
+print(p)
+
+# 保存ROC曲线为PNG图片
+ggsave(filename = './6.基因表达验证/ROC_GSE66494.png', plot = p, width = 8, height = 6)
+```
+
+## 6.3 生存曲线
+
+```{r}
+# 加载必要的包
+library(DESeq2)
+library(survival)
+library(survminer)
+library(dplyr)
+
+# 加载数据
+load("~/Dr.Du/RCA/TCGA-RCC/TCGA_KIRC_counts/tumor243_count.Rdata")
+load("~/Dr.Du/RCA/TCGA-RCC/TCGA_KIRC_counts/normal_matrix.Rdata")
+load("~/Dr.Du/RCA/TCGA-RCC/TCGA_KIRC_clinical/KIRC_clinical.Rdata")
+# 提取临床信息中的ID、生存时间和生存状态
+clinical_info <- KIRC_clinical %>%
+  select(id, surv_time, status) %>%
+  mutate(OS_time = as.numeric(surv_time),
+         OS_status = ifelse(KIRC_clinical$status == "Alive", 0, 1))
+# 去除重复行
+clinical_info <- clinical_info %>%
+  distinct(id, .keep_all = TRUE)
+rownames(clinical_info) <- clinical_info$id
+# 提取RNA-seq数据中的目标基因表达信息
+target_genes <- c("CYP27B1", "C3", "NNMT")
+colnames(tumor243) <- substr(colnames(tumor243), 1,12)
+rna_seq_info <- as.data.frame(tumor243)
+rna_seq_info <- subset(rna_seq_info, colnames(rna_seq_info) %in% rownames(clinical_info))
+rna_seq_info <- subset(rna_seq_info, rownames(rna_seq_info) %in% target_genes)
+
+normalized_gene_data <- t(rna_seq_info)
+normalized_gene_data <- as.data.frame(normalized_gene_data)
+normalized_gene_data$ID <- rownames(normalized_gene_data)
+merged_data <- merge(normalized_gene_data, clinical_info, by.x = "ID", by.y = "id")
+
+# 对照组三个基因的表达水平为标准区分高低表达
+normal_rna <- as.data.frame(t(normal_matrix))
+median_expr <- median(normal_rna[, "C3"], na.rm = T)
+# 将基因表达分为高低两组
+merged_data$group <- ifelse(merged_data[,"C3"] >= median_expr, "High", "Low")
+
+# 构建生存对象
+# 全生存
+# surv_obj <- Surv(time = merged_data$OS_time, event = merged_data$OS_status)
+# 三年生存
+surv_obj <- Surv(time = pmin(merged_data$OS_time, 1095), event = merged_data$OS_status & (merged_data$OS_time <= 1095))
+
+# 拟合生存曲线
+fit <- survfit(surv_obj ~ group, data = merged_data)
+
+# 绘制生存曲线
+p <- ggsurvplot(fit, data = merged_data, pval = TRUE, conf.int = TRUE,
+                risk.table = TRUE, risk.table.col = "strata",
+                ggtheme = theme_minimal() + theme(panel.border = element_rect(color = "black", fill = NA, size = 1)), 
+                title = paste("Survival Curve for", "C3"),
+                xlab = "Time (days)", ylab = "Survival Probability")
+print(p)
+# 保存生存曲线为PNG图片
+ggsave(filename = paste0('./6.基因表达验证/', "NNMT", '_survival_curve.png'), p$plot, width = 10, height = 6)
+
+```
+
+### 分期生存
+
+```{r}
+# 加载必要的包
+library(DESeq2)
+library(survival)
+library(survminer)
+library(dplyr)
+# 加载数据
+load("~/Dr.Du/RCA/TCGA-RCC/TCGA_KIRC_counts/tumor243_count.Rdata")
+load("~/Dr.Du/RCA/TCGA-RCC/TCGA_KIRC_clinical/KIRC_clinical.Rdata")
+# 提取临床信息中的ID、生存时间和生存状态
+clinical_info <- KIRC_clinical %>%
+  select(id, surv_time, status, stage) %>%
+  mutate(OS_time = as.numeric(surv_time),
+         OS_status = ifelse(KIRC_clinical$status == "Alive", 0, 1))
+# 去除重复行
+clinical_info <- clinical_info %>%
+  distinct(id, .keep_all = TRUE)
+rownames(clinical_info) <- clinical_info$id
+# 去除RCC_stage列中值为NA的行
+clinical_info <- na.omit(clinical_info)
+# 将RCC分期的一期二期分为一组，三期四期分为一组
+clinical_info <- clinical_info %>%
+  mutate(RCC_group = ifelse(stage %in% c("Stage I", "Stage II"), "Stage I/II", "Stage III/IV"))
+# 三年生存
+surv_obj <- Surv(time = pmin(clinical_info$OS_time, 1095), event = clinical_info$OS_status & (clinical_info$OS_time <= 1095))
+
+# 拟合生存曲线
+fit <- survfit(surv_obj ~ RCC_group, data = clinical_info)
+
+# 绘制生存曲线
+p <- ggsurvplot(fit, data = clinical_info, pval = TRUE, conf.int = TRUE,
+                risk.table = TRUE, risk.table.col = "strata",
+                ggtheme = theme_minimal() + theme(panel.border = element_rect(color = "black", fill = NA, size = 1)), 
+                title = paste("Survival Curve for", "RCC_stage"),
+                xlab = "Time (days)", ylab = "Survival Probability")
+print(p)
+ggsave(filename = paste0('./6.基因表达验证/', 'RCC_stage_survival_curve.png'), p$plot, width = 10, height = 6)
+```
+
+## 6.4 关键基因与RCC分期的相关性
+
+```{r}
+library(dplyr)
+library(ggplot2)
+library(ggpubr)
+
+# 加载数据
+load("~/Dr.Du/RCA/TCGA-RCC/TCGA_KIRC_counts/tumor243_count.Rdata")
+load("~/Dr.Du/RCA/TCGA-RCC/TCGA_KIRC_clinical/KIRC_clinical.Rdata")
+# 提取临床信息中的ID和RCC分期信息
+clinical_info <- KIRC_clinical %>%
+  select(id, stage) %>%
+  mutate(RCC_stage = factor(stage, levels = c("Stage I", "Stage II", "Stage III", "Stage IV")))
+# 去除RCC_stage列中值为NA的行
+clinical_info <- na.omit(clinical_info)
+# 将RCC分期的一期二期分为一组，三期四期分为一组
+clinical_info <- clinical_info %>%
+  mutate(RCC_group = ifelse(RCC_stage %in% c("Stage I", "Stage II"), "Stage I/II", "Stage III/IV"))
+
+# 提取RNA-seq数据中的目标基因表达信息
+target_genes <- c("CYP27B1", "C3", "NNMT")
+rna_seq <- as.data.frame(t(tumor243))
+rna_seq_info <- rna_seq %>%
+  select(all_of(target_genes)) %>%
+  mutate(ID = substr(rownames(rna_seq), 1,12))
+# 合并临床信息和RNA-seq数据
+merged_data <- merge(clinical_info, rna_seq_info, by.x = "id", by.y = "ID")
+
+# 转换数据格式
+gene_data_long <- merged_data %>%
+  pivot_longer(cols = all_of(target_genes), names_to = "Gene", values_to = "Expression")
+
+# 绘制相关性图
+p <- ggplot(gene_data_long, aes(x = RCC_group, y = Expression, fill = RCC_group)) +
+  geom_boxplot(outlier.shape = NA) +
+  geom_jitter(width = 0.2, size = 1, alpha = 0.6) +
+  facet_wrap(~ Gene, scales = "free_y") +
+  labs(title = "Gene Expression by RCC Stage",
+       x = "RCC Stage", y = "Expression Level") +
+  theme_classic(base_size = 14) +
+  scale_fill_brewer(palette = "Set1") +
+  stat_compare_means(aes(group = RCC_group), method = "kruskal.test", label = "p.signif")
+print(p)
+# 保存相关性图为PNG图片
+ggsave(filename = './6.基因表达验证/RCC_group_gene.png', plot = p, width = 12, height = 8)
+```
+
+# 7 ssGSEA
+
+```{r}
+# 加载必要的包
+library(tidyverse)
+library(clusterProfiler)
+library(msigdbr)
+library(enrichplot)
+library(dplyr)
+library(ggplot2)
+library(ggpubr)
+library(org.Hs.eg.db)
+# 加载数据
+load("~/Dr.Du/RCA/TCGA-RCC/TCGA_KIRC_counts/tumor243_count.Rdata")
+load("~/Dr.Du/RCA/TCGA-RCC/TCGA_KIRC_clinical/KIRC_clinical.Rdata")
+# 提取临床信息中的ID和RCC分期信息
+clinical_info <- KIRC_clinical[, c("id", "stage")] %>%
+  mutate(RCC_stage = factor(stage, levels = c("Stage I", "Stage II", "Stage III", "Stage IV")))
+# 去除RCC_stage列中值为NA的行
+clinical_info <- na.omit(clinical_info)
+# 将RCC分期的一期二期分为一组，三期四期分为一组
+clinical_info <- clinical_info %>%
+  mutate(RCC_group = ifelse(RCC_stage %in% c("Stage I", "Stage II"), "Stage I/II", "Stage III/IV"))
+
+# 提取RNA-seq数据中的目标基因表达信息
+target_genes <- c("CYP27B1", "C3", "NNMT")
+rna_seq <- as.data.frame(t(tumor243))
+rna_seq_info <- rna_seq[, target_genes] %>%
+  mutate(ID = substr(rownames(rna_seq), 1,12))
+# 合并临床信息和RNA-seq数据
+merged_data <- merge(clinical_info, rna_seq_info, by.x = "id", by.y = "ID")
+colnames(tumor243) <- substr(colnames(tumor243), 1,12)
+# 根据目的基因分组
+library(TCGAbiolinks)
+gene <- "CYP27B1"
+gene.exp <- tumor243[gene,]
+label <- if_else(gene.exp < median(gene.exp), 0, 1)
+group.low <- tumor243[,label == 0]
+group.high <- tumor243[,label == 1]
+# 两组的差异表达分析
+DEGs <- TCGAanalyze_DEA(
+  mat1 = group.low,
+  mat2 = group.high,
+  metadata = FALSE,
+  pipeline = "limma",
+  Cond1type = "CYP27B1_Low",
+  Cond2type = "CYP27B1_High",
+  fdr.cut = 0.005,
+  logFC.cut = 1,
+)
+# 富集分析
+gene.id <- bitr(
+  rownames(DEGs), fromType = "SYMBOL",
+  toType = "ENTREZID",
+  OrgDb = org.Hs.eg.db
+)
+
+go <- enrichGO(
+  gene = gene.id,
+  OrgDb = org.Hs.eg.db,
+  ont = "ALL",
+  pAdjustMethod = "BH",
+  qvalueCutoff = 0.05,
+  readable = T
+)
+dotplot(go)
+
+gene_info <- DEGs %>%
+  rownames_to_column(var = "SYMBOL") %>%
+  inner_join(., gene.id[,1:2], by = "SYMBOL") %>%
+  # 必须降序
+  arrange(desc(logFC))
+
+# 构造输入数据格式
+geneList <- gene_info$logFC
+names(geneList) <- as.character(gene_info$ENTREZID)
+
+go2 <- gseGO(
+  geneList     = geneList,
+  OrgDb        = org.Hs.eg.db,
+  ont          = "ALL",
+  minGSSize    = 10,
+  maxGSSize    = 500,
+  pvalueCutoff = 0.1,
+  verbose      = FALSE
+)
+# 绘制前5通路
+# 提取前十个显著通路
+top10_pathways <- go2@result %>%
+  filter(p.adjust < 0.05) %>%
+  arrange(desc(NES)) %>%
+  head(10) %>%
+  pull(ID)
+# 绘制ES折线图
+gsea_plot <- gseaplot2(go2, geneSetID = top10_pathways, title = "GSEA for CYP27B1")
+# 显示GSEA结果
+print(gsea_plot)
+# 保存GSEA结果为PNG图片
+ggsave(filename = paste0('./7.GSEA/GSEA_', gene, '_results.png'), plot = gsea_plot, width = 10, height = 6)
+```
